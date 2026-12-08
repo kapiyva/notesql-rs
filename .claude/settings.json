@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "json=$(cat); file=$(printf '%s' \"$json\" | jq -r '.tool_input.file_path // empty'); [ -z \"$file\" ] && exit 0\ncase \"$file\" in */src/*|*/tests/*) ;; *) exit 0 ;; esac\ncase \"$file\" in *.rs) ;; *) exit 0 ;; esac\ndoc() { grep -cE '^[[:space:]]*(/\\*\\*|///|//!)' || true; }\ninl() { grep -cE '^[[:space:]]*(//([^/!]|$)|/\\*([^*]|$))' || true; }\ntool=$(printf '%s' \"$json\" | jq -r '.tool_name // empty')\nif [ \"$tool\" = \"Edit\" ]; then\n  new=$(printf '%s' \"$json\" | jq -r '.tool_input.new_string // \"\"')\n  old=$(printf '%s' \"$json\" | jq -r '.tool_input.old_string // \"\"')\n  d=$(( $(printf '%s' \"$new\" | doc) - $(printf '%s' \"$old\" | doc) ))\n  i=$(( $(printf '%s' \"$new\" | inl) - $(printf '%s' \"$old\" | inl) ))\nelse\n  new=$(printf '%s' \"$json\" | jq -r '.tool_input.content // \"\"')\n  d=$(printf '%s' \"$new\" | doc)\n  i=$(printf '%s' \"$new\" | inl)\nfi\nmsg=\"\"\n[ \"${i:-0}\" -gt 0 ] && msg=\"コメントを約${i}行追加した可能性。CLAUDE.md方針=既定ゼロ/WHYのみ1行。WHAT・自明な説明は消すこと。\"\n[ \"${d:-0}\" -gt 0 ] && msg=\"${msg}docコメントを約${d}個追加した可能性。CLAUDE.md方針=docコメントも既定ゼロ。呼び出し側が名前とシグネチャから予測できず誤読する振る舞いだけを、公開面に1行で。名前の言い換え・引数/戻り値の説明・使用例・不採用案・廃止したもの・経緯は消すこと。\"\n[ -n \"$msg\" ] && jq -nc --arg m \"$msg\" '{hookSpecificOutput:{hookEventName:\"PostToolUse\",additionalContext:$m}}'\nexit 0",
+            "timeout": 10,
+            "statusMessage": "comment policy check"
+          }
+        ]
+      }
+    ]
+  },
+  "enabledPlugins": {
+    "pr-review-toolkit@claude-plugins-official": true
+  }
+}
