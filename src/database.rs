@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
+use self::connection::OpenMode;
 use crate::catalog::Catalog;
 use crate::error::{InternalSqliteError, SqliteError};
 
@@ -15,12 +16,20 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, OpenError> {
-        let path = path.as_ref();
+        Self::connect(path.as_ref(), OpenMode::Existing)
+    }
+
+    /// ファイルが既にあれば、それをそのまま開く
+    pub fn create(path: impl AsRef<Path>) -> Result<Self, OpenError> {
+        Self::connect(path.as_ref(), OpenMode::CreateIfMissing)
+    }
+
+    fn connect(path: &Path, mode: OpenMode) -> Result<Self, OpenError> {
         // SQLite は空のパスを、閉じると消える一時データベースとして開く
         if path.as_os_str().is_empty() {
             return Err(OpenError::EmptyPath);
         }
-        let conn = connection::open(path)?;
+        let conn = connection::open(path, mode)?;
         let cached = CachedCatalog::read(&conn)?;
         Ok(Self {
             conn,
@@ -98,7 +107,7 @@ mod tests {
 
     #[test]
     fn catalog_loads_inside_open_transaction() {
-        let db = Database::open(":memory:").unwrap();
+        let db = Database::create(":memory:").unwrap();
         db.conn
             .execute_batch(
                 "BEGIN; CREATE TABLE n(id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
@@ -116,7 +125,7 @@ mod tests {
 
     #[test]
     fn catalog_read_in_rolled_back_transaction_is_not_kept() {
-        let db = Database::open(":memory:").unwrap();
+        let db = Database::create(":memory:").unwrap();
         let create =
             |name: &str| format!("CREATE TABLE {name}(id TEXT PRIMARY KEY, label TEXT NOT NULL)");
         db.conn.execute_batch("BEGIN").unwrap();

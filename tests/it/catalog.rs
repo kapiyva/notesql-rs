@@ -191,6 +191,10 @@ fn empty_path_is_rejected() {
         Database::open(""),
         Err(notesql::OpenError::EmptyPath)
     ));
+    assert!(matches!(
+        Database::create(""),
+        Err(notesql::OpenError::EmptyPath)
+    ));
 }
 
 #[test]
@@ -199,6 +203,22 @@ fn path_starting_with_file_scheme_is_not_a_uri() {
         panic!("expected a sqlite error");
     };
     assert_eq!(e.code(), Some(14));
+}
+
+#[test]
+fn create_makes_an_empty_database() {
+    let path = db_path("create_new");
+    let db = Database::create(&path).unwrap();
+    assert_eq!(names(&db), (strs(&[]), strs(&[])));
+    assert!(path.exists());
+}
+
+#[test]
+fn create_opens_an_existing_file() {
+    let path = db_path("create_existing");
+    apply(&path, &[BASIC]);
+    let db = Database::create(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["basic_note"]), strs(&[])));
 }
 
 #[test]

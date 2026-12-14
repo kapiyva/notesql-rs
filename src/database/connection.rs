@@ -4,8 +4,18 @@ use std::path::Path;
 
 use crate::error::InternalSqliteError;
 
-pub(super) fn open(path: &Path) -> Result<Connection, InternalSqliteError> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+#[derive(Debug, Clone, Copy)]
+pub(super) enum OpenMode {
+    Existing,
+    CreateIfMissing,
+}
+
+pub(super) fn open(path: &Path, mode: OpenMode) -> Result<Connection, InternalSqliteError> {
+    let create = match mode {
+        OpenMode::Existing => OpenFlags::empty(),
+        OpenMode::CreateIfMissing => OpenFlags::SQLITE_OPEN_CREATE,
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | create;
     let conn = Connection::open_with_flags(literal_path(path), flags)?;
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
     Ok(conn)
@@ -63,7 +73,7 @@ mod tests {
         let default = Connection::open_in_memory().unwrap();
         assert!(!enforced(&default), ".cargo/config.toml is not applied");
 
-        let conn = open(Path::new(":memory:")).unwrap();
+        let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
         assert!(enforced(&conn));
     }
 
@@ -79,7 +89,7 @@ mod tests {
 
     #[test]
     fn savepoint_keeps_changes_on_ok() {
-        let conn = open(Path::new(":memory:")).unwrap();
+        let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
         savepoint(&conn, || -> Result<(), InternalSqliteError> {
             conn.execute_batch("CREATE TABLE t(x)")?;
             Ok(())
@@ -102,7 +112,7 @@ mod tests {
 
     #[test]
     fn savepoint_rolls_back_on_err_and_returns_original_error() {
-        let conn = open(Path::new(":memory:")).unwrap();
+        let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
         let err = savepoint(&conn, || -> Result<(), TestError> {
             exec(&conn, "CREATE TABLE t(x)")?;
             Err(TestError::Boom)
@@ -115,7 +125,7 @@ mod tests {
 
     #[test]
     fn savepoint_rolls_back_inner_changes_only_inside_transaction() {
-        let conn = open(Path::new(":memory:")).unwrap();
+        let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
         conn.execute_batch("BEGIN; CREATE TABLE outer_t(x)")
             .unwrap();
         savepoint(&conn, || -> Result<(), TestError> {
@@ -133,10 +143,10 @@ mod tests {
     fn savepoint_closes_transaction_when_release_fails() {
         let path = std::env::temp_dir().join(format!("notesql_release_{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let conn = Connection::open(&path).unwrap();
+        let conn = open(&path, OpenMode::CreateIfMissing).unwrap();
         conn.execute_batch("CREATE TABLE t(x)").unwrap();
         conn.busy_timeout(std::time::Duration::ZERO).unwrap();
-        let reader = open(&path).unwrap();
+        let reader = open(&path, OpenMode::Existing).unwrap();
         reader
             .execute_batch("BEGIN; SELECT count(*) FROM t")
             .unwrap();
@@ -161,7 +171,7 @@ mod tests {
 
     #[test]
     fn savepoint_works_inside_transaction() {
-        let conn = open(Path::new(":memory:")).unwrap();
+        let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
         conn.execute_batch("BEGIN").unwrap();
         savepoint(&conn, || -> Result<(), InternalSqliteError> {
             Ok(conn.execute_batch("CREATE TABLE t(x)")?)
