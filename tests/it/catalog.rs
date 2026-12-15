@@ -1,0 +1,239 @@
+use rusqlite::Connection;
+use rusqlite::config::DbConfig;
+use std::path::PathBuf;
+
+use notesql::Database;
+
+const BASIC: &str = include_str!("fixtures/basic.sql");
+const TODO: &str = include_str!("fixtures/todo.sql");
+const DIARY: &str = include_str!("fixtures/diary.sql");
+
+fn db_path(name: &str) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("catalog_{name}.db"));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+fn apply(path: &PathBuf, sqls: &[&str]) {
+    let conn = Connection::open(path).unwrap();
+    for sql in sqls {
+        conn.execute_batch(sql).unwrap();
+    }
+}
+
+fn names(db: &Database) -> (Vec<String>, Vec<String>) {
+    let catalog = db.catalog().unwrap();
+    (
+        catalog
+            .note_tables()
+            .iter()
+            .map(|t| t.to_string())
+            .collect(),
+        catalog
+            .choice_tables()
+            .iter()
+            .map(|t| t.to_string())
+            .collect(),
+    )
+}
+
+fn strs(values: &[&str]) -> Vec<String> {
+    values.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn basic_format() {
+    let path = db_path("basic");
+    apply(&path, &[BASIC]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["basic_note"]), strs(&[])));
+}
+
+#[test]
+fn todo_format() {
+    let path = db_path("todo");
+    apply(&path, &[TODO]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        names(&db),
+        (strs(&["todo_task"]), strs(&["todo_status", "todo_tag"]))
+    );
+}
+
+#[test]
+fn diary_format() {
+    let path = db_path("diary");
+    apply(&path, &[DIARY]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["diary_entry"]), strs(&["diary_tag"])));
+}
+
+#[test]
+fn personal_table_is_ignored() {
+    let path = db_path("personal");
+    apply(
+        &path,
+        &[
+            BASIC,
+            "CREATE TABLE memo (key TEXT PRIMARY KEY, text TEXT, label TEXT NOT NULL)",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["basic_note"]), strs(&[])));
+}
+
+#[test]
+fn nullable_label_is_not_choice() {
+    let path = db_path("nullable_label");
+    apply(&path, &["CREATE TABLE t (id TEXT PRIMARY KEY, label TEXT)"]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&[]), strs(&[])));
+}
+
+#[test]
+fn table_with_both_shapes_is_note_only() {
+    let path = db_path("both");
+    apply(
+        &path,
+        &["CREATE TABLE both_t (
+            id TEXT PRIMARY KEY,
+            title TEXT,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            label TEXT NOT NULL
+        )"],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["both_t"]), strs(&[])));
+}
+
+#[test]
+fn catalog_reflects_table_created_after_open() {
+    let path = db_path("stale");
+    apply(&path, &[BASIC]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["basic_note"]), strs(&[])));
+
+    apply(&path, &[TODO]);
+    assert_eq!(
+        names(&db),
+        (
+            strs(&["basic_note", "todo_task"]),
+            strs(&["todo_status", "todo_tag"])
+        )
+    );
+}
+
+#[test]
+fn virtual_table_with_unknown_module_is_ignored() {
+    let path = db_path("vtab");
+    apply(&path, &[BASIC]);
+    let conn = Connection::open(&path).unwrap();
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, false)
+        .unwrap();
+    conn.execute_batch(
+        "PRAGMA writable_schema = ON;
+         INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql)
+         VALUES ('table', 'v', 'v', 0, 'CREATE VIRTUAL TABLE v USING nosuchmod()');",
+    )
+    .unwrap();
+    drop(conn);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["basic_note"]), strs(&[])));
+}
+
+#[test]
+fn view_on_missing_table_is_ignored() {
+    let path = db_path("broken_view");
+    apply(&path, &[BASIC, "CREATE VIEW v AS SELECT * FROM gone"]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["basic_note"]), strs(&[])));
+}
+
+#[test]
+fn non_sqlite_file_is_reported_as_sqlite_error() {
+    let path = db_path("not_sqlite");
+    std::fs::write(&path, "this is not a database\n".repeat(200)).unwrap();
+    let Err(notesql::OpenError::Sqlite(e)) = Database::open(&path) else {
+        panic!("expected a sqlite error");
+    };
+    assert_eq!(e.code(), Some(26));
+}
+
+#[test]
+fn catalog_reflects_table_dropped_after_open() {
+    let path = db_path("dropped");
+    apply(&path, &[TODO]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        names(&db),
+        (strs(&["todo_task"]), strs(&["todo_status", "todo_tag"]))
+    );
+
+    apply(&path, &["DROP TABLE todo_task_tag; DROP TABLE todo_tag;"]);
+    assert_eq!(names(&db), (strs(&["todo_task"]), strs(&["todo_status"])));
+}
+
+#[test]
+fn open_missing_file_fails_without_creating_it() {
+    let path = db_path("open_missing");
+    let Err(notesql::OpenError::Sqlite(e)) = Database::open(&path) else {
+        panic!("expected a sqlite error");
+    };
+    assert_eq!(e.code(), Some(14));
+    assert!(!path.exists());
+}
+
+#[test]
+fn empty_path_is_rejected() {
+    assert!(matches!(
+        Database::open(""),
+        Err(notesql::OpenError::EmptyPath)
+    ));
+    assert!(matches!(
+        Database::create(""),
+        Err(notesql::OpenError::EmptyPath)
+    ));
+}
+
+#[test]
+fn path_starting_with_file_scheme_is_not_a_uri() {
+    let Err(notesql::OpenError::Sqlite(e)) = Database::open("file:missing.db?mode=memory") else {
+        panic!("expected a sqlite error");
+    };
+    assert_eq!(e.code(), Some(14));
+}
+
+#[test]
+fn create_makes_an_empty_database() {
+    let path = db_path("create_new");
+    let db = Database::create(&path).unwrap();
+    assert_eq!(names(&db), (strs(&[]), strs(&[])));
+    assert!(path.exists());
+}
+
+#[test]
+fn create_opens_an_existing_file() {
+    let path = db_path("create_existing");
+    apply(&path, &[BASIC]);
+    let db = Database::create(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["basic_note"]), strs(&[])));
+}
+
+#[test]
+fn held_snapshot_is_unchanged_when_catalog_refreshes() {
+    let path = db_path("snapshot");
+    apply(&path, &[BASIC]);
+    let db = Database::open(&path).unwrap();
+    let before = db.catalog().unwrap();
+
+    apply(&path, &[TODO]);
+    let after = db.catalog().unwrap();
+
+    let note_names = |c: &notesql::catalog::Catalog| -> Vec<String> {
+        c.note_tables().iter().map(|t| t.to_string()).collect()
+    };
+    assert_eq!(note_names(&before), strs(&["basic_note"]));
+    assert_eq!(note_names(&after), strs(&["basic_note", "todo_task"]));
+}
