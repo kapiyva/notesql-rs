@@ -16,13 +16,13 @@ pub(super) fn open(path: &Path, mode: OpenMode) -> Result<Connection, InternalSq
         OpenMode::CreateIfMissing => OpenFlags::SQLITE_OPEN_CREATE,
     };
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | create;
-    let conn = Connection::open_with_flags(literal_path(path), flags)?;
+    let conn = Connection::open_with_flags(never_as_uri(path), flags)?;
     conn.execute_batch("PRAGMA foreign_keys = ON")?;
     Ok(conn)
 }
 
 // SQLITE_OPEN_URI を外しても、SQLITE_USE_URI 付きでビルドされた SQLite は file: で始まる名前を URI と解釈する
-fn literal_path(path: &Path) -> Cow<'_, Path> {
+fn never_as_uri(path: &Path) -> Cow<'_, Path> {
     if path.as_os_str().as_encoded_bytes().starts_with(b"file:") {
         Cow::Owned(Path::new(".").join(path))
     } else {
@@ -35,7 +35,7 @@ pub(super) fn schema_version(conn: &Connection) -> Result<i64, InternalSqliteErr
 }
 
 // BEGIN は入れ子にできず、トランザクションの中から呼ばれると失敗するため SAVEPOINT にする
-pub(super) fn savepoint<T, E: From<InternalSqliteError>>(
+pub(super) fn with_savepoint<T, E: From<InternalSqliteError>>(
     conn: &Connection,
     f: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn savepoint_keeps_changes_on_ok() {
         let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
-        savepoint(&conn, || -> Result<(), InternalSqliteError> {
+        with_savepoint(&conn, || -> Result<(), InternalSqliteError> {
             conn.execute_batch("CREATE TABLE t(x)")?;
             Ok(())
         })
@@ -113,7 +113,7 @@ mod tests {
     #[test]
     fn savepoint_rolls_back_on_err_and_returns_original_error() {
         let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
-        let err = savepoint(&conn, || -> Result<(), TestError> {
+        let err = with_savepoint(&conn, || -> Result<(), TestError> {
             exec(&conn, "CREATE TABLE t(x)")?;
             Err(TestError::Boom)
         })
@@ -128,7 +128,7 @@ mod tests {
         let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
         conn.execute_batch("BEGIN; CREATE TABLE outer_t(x)")
             .unwrap();
-        savepoint(&conn, || -> Result<(), TestError> {
+        with_savepoint(&conn, || -> Result<(), TestError> {
             exec(&conn, "CREATE TABLE inner_t(x)")?;
             Err(TestError::Boom)
         })
@@ -151,12 +151,12 @@ mod tests {
             .execute_batch("BEGIN; SELECT count(*) FROM t")
             .unwrap();
 
-        let result = savepoint(&conn, || exec(&conn, "INSERT INTO t VALUES (1)"));
+        let result = with_savepoint(&conn, || exec(&conn, "INSERT INTO t VALUES (1)"));
         assert!(result.is_err());
         assert!(conn.is_autocommit());
 
         reader.execute_batch("COMMIT").unwrap();
-        savepoint(&conn, || exec(&conn, "INSERT INTO t VALUES (2)")).unwrap();
+        with_savepoint(&conn, || exec(&conn, "INSERT INTO t VALUES (2)")).unwrap();
         let rows: Vec<i64> = reader
             .prepare("SELECT x FROM t")
             .unwrap()
@@ -173,7 +173,7 @@ mod tests {
     fn savepoint_works_inside_transaction() {
         let conn = open(Path::new(":memory:"), OpenMode::Existing).unwrap();
         conn.execute_batch("BEGIN").unwrap();
-        savepoint(&conn, || -> Result<(), InternalSqliteError> {
+        with_savepoint(&conn, || -> Result<(), InternalSqliteError> {
             Ok(conn.execute_batch("CREATE TABLE t(x)")?)
         })
         .unwrap();

@@ -86,7 +86,7 @@ struct CachedCatalog {
 
 impl CachedCatalog {
     fn read(conn: &Connection) -> Result<Self, InternalSqliteError> {
-        connection::savepoint(conn, || {
+        connection::with_savepoint(conn, || {
             let schema_version = connection::schema_version(conn)?;
             let catalog = Arc::new(Catalog::read(conn)?);
             Ok(Self {
