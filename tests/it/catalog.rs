@@ -3,6 +3,7 @@ use rusqlite::config::DbConfig;
 use std::path::PathBuf;
 
 use notesql::Database;
+use notesql::catalog::{Cardinality, PropertyKind, TableName, ValueType};
 
 const BASIC: &str = include_str!("fixtures/basic.sql");
 const TODO: &str = include_str!("fixtures/todo.sql");
@@ -25,9 +26,9 @@ fn names(db: &Database) -> (Vec<String>, Vec<String>) {
     let catalog = db.catalog().unwrap();
     (
         catalog
-            .note_tables()
+            .note_schemas()
             .iter()
-            .map(|t| t.to_string())
+            .map(|s| s.table().to_string())
             .collect(),
         catalog
             .choice_tables()
@@ -232,8 +233,207 @@ fn held_snapshot_is_unchanged_when_catalog_refreshes() {
     let after = db.catalog().unwrap();
 
     let note_names = |c: &notesql::catalog::Catalog| -> Vec<String> {
-        c.note_tables().iter().map(|t| t.to_string()).collect()
+        c.note_schemas()
+            .iter()
+            .map(|s| s.table().to_string())
+            .collect()
     };
     assert_eq!(note_names(&before), strs(&["basic_note"]));
     assert_eq!(note_names(&after), strs(&["basic_note", "todo_task"]));
+}
+
+type NameAndKind = (String, PropertyKind);
+
+fn value(name: &str, value_type: ValueType) -> NameAndKind {
+    (name.to_string(), PropertyKind::Value(value_type))
+}
+
+fn choice(name: &str, table: &str, cardinality: Cardinality) -> NameAndKind {
+    let table = TableName::new(table);
+    (
+        name.to_string(),
+        PropertyKind::Choice { table, cardinality },
+    )
+}
+
+fn relation(name: &str, table: &str, cardinality: Cardinality) -> NameAndKind {
+    let table = TableName::new(table);
+    (
+        name.to_string(),
+        PropertyKind::Relation { table, cardinality },
+    )
+}
+
+fn properties_of(db: &Database, table: &str) -> Vec<NameAndKind> {
+    let catalog = db.catalog().unwrap();
+    let found = catalog
+        .note_schemas()
+        .iter()
+        .find(|s| s.table().as_str() == table)
+        .unwrap();
+    found
+        .properties()
+        .iter()
+        .map(|p| (p.name().to_string(), p.kind().clone()))
+        .collect()
+}
+
+#[test]
+fn basic_format_has_no_properties() {
+    let path = db_path("basic_props");
+    apply(&path, &[BASIC]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(properties_of(&db, "basic_note"), []);
+}
+
+#[test]
+fn todo_format_properties() {
+    let path = db_path("todo_props");
+    apply(&path, &[TODO]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        properties_of(&db, "todo_task"),
+        [
+            choice("status", "todo_status", Cardinality::Single),
+            value("due_at", ValueType::Timestamp),
+            value("completed_at", ValueType::Timestamp),
+            choice("tag", "todo_tag", Cardinality::Multiple),
+        ]
+    );
+}
+
+#[test]
+fn diary_format_properties() {
+    let path = db_path("diary_props");
+    apply(&path, &[DIARY]);
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        properties_of(&db, "diary_entry"),
+        [
+            value("entry_date", ValueType::Date),
+            value("mood", ValueType::Text),
+            choice("tag", "diary_tag", Cardinality::Multiple),
+        ]
+    );
+}
+
+#[test]
+fn properties_with_relations_self_links_and_unusual_foreign_keys() {
+    let path = db_path("unusual_foreign_keys");
+    let note = |name: &str, extra: &str| {
+        format!(
+            "CREATE TABLE {name} (
+                id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL{extra}
+            );"
+        )
+    };
+    apply(
+        &path,
+        &[
+            "CREATE TABLE Kind (id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE);",
+            &note("project", ""),
+            &note(
+                "task",
+                ", score REAL, kind TEXT REFERENCES kind, kind_label TEXT REFERENCES kind(label),
+                 twice TEXT REFERENCES kind(id) REFERENCES project(id), owner TEXT REFERENCES project(id),
+                 ref_a TEXT, ref_b TEXT, FOREIGN KEY (ref_a, ref_b) REFERENCES project(id, title)",
+            ),
+            "CREATE TABLE task_link (
+                task TEXT NOT NULL REFERENCES task(id),
+                related TEXT NOT NULL REFERENCES task(id)
+            );
+            CREATE TABLE task_project (
+                task TEXT NOT NULL REFERENCES task(id),
+                project TEXT NOT NULL REFERENCES project(id),
+                note TEXT
+            );",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        properties_of(&db, "task"),
+        [
+            value("score", ValueType::Number),
+            choice("kind", "Kind", Cardinality::Single),
+            value("kind_label", ValueType::Text),
+            value("twice", ValueType::Text),
+            relation("owner", "project", Cardinality::Single),
+            value("ref_a", ValueType::Text),
+            value("ref_b", ValueType::Text),
+            relation("related", "task", Cardinality::Multiple),
+            relation("task", "task", Cardinality::Multiple),
+            relation("project", "project", Cardinality::Multiple),
+        ]
+    );
+    assert_eq!(
+        properties_of(&db, "project"),
+        [relation("task", "task", Cardinality::Multiple)]
+    );
+}
+
+#[test]
+fn tables_and_junction_properties_are_in_name_order() {
+    let path = db_path("name_order");
+    let note = |name: &str| {
+        format!(
+            "CREATE TABLE {name} (
+                id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );"
+        )
+    };
+    apply(
+        &path,
+        &[
+            "CREATE TABLE tag_b (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+             CREATE TABLE tag_a (id TEXT PRIMARY KEY, label TEXT NOT NULL);",
+            &note("note_b"),
+            &note("note_a"),
+            "CREATE TABLE link_b (note REFERENCES note_a(id), second REFERENCES tag_b(id));
+             CREATE TABLE link_a (note REFERENCES note_a(id), first REFERENCES tag_a(id));",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        names(&db),
+        (strs(&["note_a", "note_b"]), strs(&["tag_a", "tag_b"]))
+    );
+    assert_eq!(
+        properties_of(&db, "note_a"),
+        [
+            choice("first", "tag_a", Cardinality::Multiple),
+            choice("second", "tag_b", Cardinality::Multiple),
+        ]
+    );
+}
+
+#[test]
+fn foreign_key_does_not_affect_same_named_column_of_another_table() {
+    let path = db_path("same_column_name");
+    let note = |name: &str, status: &str| {
+        format!(
+            "CREATE TABLE {name} (
+                id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, {status}
+            );"
+        )
+    };
+    apply(
+        &path,
+        &[
+            "CREATE TABLE state (id TEXT PRIMARY KEY, label TEXT NOT NULL);",
+            &note("linked", "status TEXT REFERENCES state(id)"),
+            &note("plain", "status TEXT"),
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        properties_of(&db, "linked"),
+        [choice("status", "state", Cardinality::Single)]
+    );
+    assert_eq!(
+        properties_of(&db, "plain"),
+        [value("status", ValueType::Text)]
+    );
 }

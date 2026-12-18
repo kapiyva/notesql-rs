@@ -1,7 +1,7 @@
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NoteTableName(String);
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TableName(String);
 
-impl NoteTableName {
+impl TableName {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
@@ -11,7 +11,7 @@ impl NoteTableName {
     }
 }
 
-impl std::fmt::Display for NoteTableName {
+impl std::fmt::Display for TableName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
@@ -23,6 +23,6 @@ mod tests {
 
     #[test]
     fn accepts_empty() {
-        assert_eq!(NoteTableName::new("").as_str(), "");
+        assert_eq!(TableName::new("").as_str(), "");
     }
 }

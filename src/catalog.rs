@@ -1,36 +1,54 @@
-mod choice_table_name;
-mod classify;
+mod classified_tables;
 mod column_shape;
-mod note_table_name;
+mod junction_table;
+mod note_schema;
+mod note_table;
 mod property_name;
+mod property_schema;
 mod raw_table;
+mod reference_column;
+mod table_name;
+mod value_type;
 
-pub use choice_table_name::ChoiceTableName;
-pub use note_table_name::NoteTableName;
+pub use note_schema::NoteSchema;
 pub use property_name::PropertyName;
+pub use property_schema::{Cardinality, PropertyKind, PropertySchema};
+pub use table_name::TableName;
+pub use value_type::ValueType;
 
 use rusqlite::Connection;
 
-use self::classify::classify;
+use self::classified_tables::ClassifiedTables;
 use self::raw_table::RawTable;
 use crate::error::InternalSqliteError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalog {
-    note_tables: Vec<NoteTableName>,
-    choice_tables: Vec<ChoiceTableName>,
+    note_schemas: Vec<NoteSchema>,
+    choice_tables: Vec<TableName>,
 }
 
 impl Catalog {
     pub(crate) fn read(conn: &Connection) -> Result<Self, InternalSqliteError> {
-        Ok(classify(RawTable::read_all(conn)?))
+        let ClassifiedTables {
+            notes,
+            choices,
+            junctions,
+        } = ClassifiedTables::new(RawTable::read_all(conn)?);
+        Ok(Self {
+            note_schemas: notes
+                .into_iter()
+                .map(|note| NoteSchema::new(note, &junctions))
+                .collect(),
+            choice_tables: choices,
+        })
     }
 
-    pub fn note_tables(&self) -> &[NoteTableName] {
-        &self.note_tables
+    pub fn note_schemas(&self) -> &[NoteSchema] {
+        &self.note_schemas
     }
 
-    pub fn choice_tables(&self) -> &[ChoiceTableName] {
+    pub fn choice_tables(&self) -> &[TableName] {
         &self.choice_tables
     }
 }

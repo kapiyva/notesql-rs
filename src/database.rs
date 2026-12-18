@@ -115,9 +115,9 @@ mod tests {
             .unwrap();
         let catalog = db.catalog().unwrap();
         let names: Vec<String> = catalog
-            .note_tables()
+            .note_schemas()
             .iter()
-            .map(|t| t.to_string())
+            .map(|s| s.table().to_string())
             .collect();
         assert_eq!(names, vec!["n".to_string()]);
         db.conn.execute_batch("COMMIT").unwrap();
