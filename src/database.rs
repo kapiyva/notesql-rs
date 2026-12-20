@@ -1,4 +1,7 @@
+mod choice;
 mod connection;
+
+pub use self::choice::{CreateChoiceError, DeleteChoiceError, GetChoicesError, RenameChoiceError};
 
 use rusqlite::Connection;
 use std::cell::RefCell;
@@ -38,6 +41,10 @@ impl Database {
     }
 
     pub fn catalog(&self) -> Result<Arc<Catalog>, GetCatalogError> {
+        Ok(self.current_catalog()?)
+    }
+
+    fn current_catalog(&self) -> Result<Arc<Catalog>, InternalSqliteError> {
         let stale = self.cached.borrow().is_stale(&self.conn)?;
         if stale {
             let fresh = CachedCatalog::read(&self.conn)?;
@@ -49,7 +56,19 @@ impl Database {
         }
         Ok(Arc::clone(&self.cached.borrow().catalog))
     }
+
+    fn new_uuid(&self) -> Result<String, InternalSqliteError> {
+        Ok(self.conn.query_row(NEW_UUID_SQL, [], |row| row.get(0))?)
+    }
 }
+
+// abs(random()) % 4 は、random() が最小値を返すと abs が桁あふれするので & 3 にする
+const NEW_UUID_SQL: &str = "SELECT \
+    lower(hex(randomblob(4))) || '-' || \
+    lower(hex(randomblob(2))) || '-' || \
+    '4' || substr(lower(hex(randomblob(2))), 2) || '-' || \
+    substr('89ab', 1 + (random() & 3), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || \
+    lower(hex(randomblob(6)))";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -140,6 +159,25 @@ mod tests {
         let catalog = db.catalog().unwrap();
         let names: Vec<&str> = catalog.choice_tables().iter().map(|t| t.as_str()).collect();
         assert_eq!(names, ["committed"]);
+    }
+
+    #[test]
+    fn new_uuid_is_lowercase_v4() {
+        let db = Database::create(":memory:").unwrap();
+        let ids: Vec<String> = (0..200).map(|_| db.new_uuid().unwrap()).collect();
+        for id in &ids {
+            assert_eq!(id.len(), 36, "{id}");
+            for (i, c) in id.chars().enumerate() {
+                match i {
+                    8 | 13 | 18 | 23 => assert_eq!(c, '-', "{id}"),
+                    14 => assert_eq!(c, '4', "{id}"),
+                    19 => assert!("89ab".contains(c), "{id}"),
+                    _ => assert!(matches!(c, '0'..='9' | 'a'..='f'), "{id}"),
+                }
+            }
+        }
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
     }
 
     #[test]

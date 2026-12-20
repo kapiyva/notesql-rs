@@ -6,5 +6,8 @@ pub mod scalar;
 mod database;
 mod error;
 
-pub use database::{Database, GetCatalogError, OpenError};
+pub use database::{
+    CreateChoiceError, Database, DeleteChoiceError, GetCatalogError, GetChoicesError, OpenError,
+    RenameChoiceError,
+};
 pub use error::SqliteError;
