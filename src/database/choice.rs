@@ -1,6 +1,6 @@
-use super::Database;
-use crate::choice::{self, Choice, ChoiceId, Label};
-use crate::error::{InternalSqliteError, SqliteError};
+use super::{Database, connection};
+use crate::choice::{self, Choice, ChoiceId, StoredChoice};
+use crate::error::{InternalSqliteError, SqliteError, SqliteErrorKind};
 
 impl Database {
     pub fn choices(&self, table: &str) -> Result<Vec<Choice>, GetChoicesError> {
@@ -8,7 +8,11 @@ impl Database {
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| GetChoicesError::NotChoiceTable(table.to_owned()))?;
-        Ok(choice::select_all(&self.conn, table)?)
+        choice::select_all(&self.conn, table)?
+            .into_iter()
+            .map(StoredChoice::into_choice)
+            .collect::<Result<_, _>>()
+            .map_err(GetChoicesError::InvalidRow)
     }
 
     pub fn create_choice(&self, table: &str, label: &str) -> Result<Choice, CreateChoiceError> {
@@ -16,9 +20,13 @@ impl Database {
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| CreateChoiceError::NotChoiceTable(table.to_owned()))?;
-        let id = self.new_uuid()?;
-        choice::insert(&self.conn, table, &id, label)?;
-        Ok(Choice::new(ChoiceId::new(id), Label::new(label)))
+        let id = ChoiceId::new(self.new_uuid()?);
+        connection::with_savepoint(&self.conn, || {
+            choice::insert(&self.conn, table, id.as_str(), label)?;
+            choice::select_one(&self.conn, table, &id)?
+                .and_then(|stored| stored.into_choice().ok())
+                .ok_or(CreateChoiceError::NotStored)
+        })
     }
 
     pub fn rename_choice(
@@ -31,22 +39,37 @@ impl Database {
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| RenameChoiceError::NotChoiceTable(table.to_owned()))?;
-        match choice::update_label(&self.conn, table, id, label)? {
-            0 => Err(RenameChoiceError::ChoiceNotFound(id.clone())),
-            _ => Ok(Choice::new(id.clone(), Label::new(label))),
-        }
+        connection::with_savepoint(&self.conn, || {
+            let updated = choice::update_label(&self.conn, table, id, label)?;
+            if updated == 0 {
+                return Err(RenameChoiceError::ChoiceNotFound(id.clone()));
+            }
+            choice::select_one(&self.conn, table, id)?
+                .and_then(|stored| stored.into_choice().ok())
+                .ok_or(RenameChoiceError::NotStored)
+        })
     }
 
-    /// 参照は、宣言された ON DELETE に従って消えるか NULL になる
+    /// 参照は宣言された ON DELETE に従い、制約に違反すると何も消えない。ON DELETE RESTRICT の参照が残っているときは Sqlite になる
     pub fn delete_choice(&self, table: &str, id: &ChoiceId) -> Result<(), DeleteChoiceError> {
         let catalog = self.current_catalog()?;
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| DeleteChoiceError::NotChoiceTable(table.to_owned()))?;
-        match choice::delete(&self.conn, table, id)? {
-            0 => Err(DeleteChoiceError::ChoiceNotFound(id.clone())),
-            _ => Ok(()),
-        }
+        let to_delete_error = |err: InternalSqliteError| {
+            let err = SqliteError::from(err);
+            match err.kind() {
+                SqliteErrorKind::ForeignKeyViolation => DeleteChoiceError::StillReferenced,
+                _ => DeleteChoiceError::Sqlite(err),
+            }
+        };
+        connection::with_savepoint(&self.conn, || {
+            let deleted = choice::delete(&self.conn, table, id).map_err(to_delete_error)?;
+            match deleted {
+                0 => Err(DeleteChoiceError::ChoiceNotFound(id.clone())),
+                _ => Ok(()),
+            }
+        })
     }
 }
 
@@ -55,6 +78,8 @@ impl Database {
 pub enum GetChoicesError {
     #[error("{0:?} is not a choice table")]
     NotChoiceTable(String),
+    #[error("a choice row has a non-text id or label: {0:?}")]
+    InvalidRow(Option<ChoiceId>),
     #[error(transparent)]
     Sqlite(SqliteError),
 }
@@ -70,6 +95,8 @@ impl From<InternalSqliteError> for GetChoicesError {
 pub enum CreateChoiceError {
     #[error("{0:?} is not a choice table")]
     NotChoiceTable(String),
+    #[error("the written choice could not be read back")]
+    NotStored,
     #[error(transparent)]
     Sqlite(SqliteError),
 }
@@ -87,6 +114,8 @@ pub enum RenameChoiceError {
     NotChoiceTable(String),
     #[error("choice {0} not found")]
     ChoiceNotFound(ChoiceId),
+    #[error("the written choice could not be read back")]
+    NotStored,
     #[error(transparent)]
     Sqlite(SqliteError),
 }
@@ -104,6 +133,8 @@ pub enum DeleteChoiceError {
     NotChoiceTable(String),
     #[error("choice {0} not found")]
     ChoiceNotFound(ChoiceId),
+    #[error("the choice is still referenced")]
+    StillReferenced,
     #[error(transparent)]
     Sqlite(SqliteError),
 }

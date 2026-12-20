@@ -1,5 +1,6 @@
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub struct SqliteError {
+    kind: SqliteErrorKind,
     code: Option<i32>,
     message: String,
 }
@@ -7,9 +8,14 @@ pub struct SqliteError {
 impl SqliteError {
     pub(crate) fn new(code: Option<i32>, message: impl Into<String>) -> Self {
         Self {
+            kind: SqliteErrorKind::classify(code),
             code,
             message: message.into(),
         }
+    }
+
+    pub fn kind(&self) -> &SqliteErrorKind {
+        &self.kind
     }
 
     /// SQLite の拡張結果コード(UNIQUE 制約違反なら 19 ではなく 2067)
@@ -31,6 +37,25 @@ impl std::fmt::Display for SqliteError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SqliteErrorKind {
+    UniqueViolation,
+    ForeignKeyViolation,
+    Other,
+}
+
+impl SqliteErrorKind {
+    // メッセージの文面は SQLite の版によって変わるので、拡張結果コードだけで分ける
+    fn classify(code: Option<i32>) -> Self {
+        match code {
+            Some(CONSTRAINT_UNIQUE) => Self::UniqueViolation,
+            Some(CONSTRAINT_FOREIGN_KEY) => Self::ForeignKeyViolation,
+            _ => Self::Other,
+        }
+    }
+}
+
 impl From<InternalSqliteError> for SqliteError {
     fn from(InternalSqliteError(err): InternalSqliteError) -> Self {
         match &err {
@@ -45,6 +70,9 @@ impl From<InternalSqliteError> for SqliteError {
         }
     }
 }
+
+const CONSTRAINT_UNIQUE: i32 = 2067;
+const CONSTRAINT_FOREIGN_KEY: i32 = 787;
 
 #[derive(Debug)]
 pub(crate) struct InternalSqliteError(rusqlite::Error);
@@ -77,6 +105,31 @@ mod tests {
         let sqlite = SqliteError::from(InternalSqliteError::from(err));
         assert_eq!(sqlite.code(), Some(2067));
         assert_eq!(sqlite.message(), "UNIQUE constraint failed: t.x");
+        assert_eq!(sqlite.kind(), &SqliteErrorKind::UniqueViolation);
+    }
+
+    #[test]
+    fn foreign_key_violation_is_classified_by_code() {
+        let err = SqliteError::new(Some(787), "FOREIGN KEY constraint failed");
+        assert_eq!(err.kind(), &SqliteErrorKind::ForeignKeyViolation);
+    }
+
+    #[test]
+    fn kind_ignores_the_message() {
+        let err = SqliteError::new(Some(2067), "column label is not unique");
+        assert_eq!(err.kind(), &SqliteErrorKind::UniqueViolation);
+    }
+
+    #[test]
+    fn other_codes_are_other() {
+        for (code, message) in [
+            (Some(1555), "UNIQUE constraint failed: c.id"),
+            (Some(1811), "FOREIGN KEY constraint failed"),
+            (None, "UNIQUE constraint failed: c.label"),
+        ] {
+            let err = SqliteError::new(code, message);
+            assert_eq!(err.kind(), &SqliteErrorKind::Other, "{code:?} {message}");
+        }
     }
 
     #[test]

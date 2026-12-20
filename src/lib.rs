@@ -10,4 +10,4 @@ pub use database::{
     CreateChoiceError, Database, DeleteChoiceError, GetCatalogError, GetChoicesError, OpenError,
     RenameChoiceError,
 };
-pub use error::SqliteError;
+pub use error::{SqliteError, SqliteErrorKind};

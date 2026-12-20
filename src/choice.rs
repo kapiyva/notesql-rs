@@ -4,7 +4,7 @@ mod label;
 pub use choice_id::ChoiceId;
 pub use label::Label;
 
-use rusqlite::{Connection, Row};
+use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::catalog::TableName;
 use crate::error::InternalSqliteError;
@@ -29,26 +29,70 @@ impl Choice {
     }
 }
 
+pub(crate) struct StoredChoice {
+    id: Option<String>,
+    label: Option<String>,
+}
+
+impl StoredChoice {
+    fn from_row(row: &Row) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get(0)?,
+            label: row.get(1)?,
+        })
+    }
+
+    pub(crate) fn into_choice(self) -> Result<Choice, Option<ChoiceId>> {
+        match (self.id, self.label) {
+            (Some(id), Some(label)) => Ok(Choice::new(ChoiceId::new(id), Label::new(label))),
+            (id, _) => Err(id.map(ChoiceId::new)),
+        }
+    }
+}
+
+const STORED_COLUMNS: &str = "CASE WHEN typeof(id) = 'text' THEN id END, \
+     CASE WHEN typeof(label) = 'text' THEN label END";
+
 pub(crate) fn select_all(
     conn: &Connection,
     table: &TableName,
-) -> Result<Vec<Choice>, InternalSqliteError> {
+) -> Result<Vec<StoredChoice>, InternalSqliteError> {
     let sql = format!(
-        "SELECT id, label FROM {} ORDER BY label, id",
+        "SELECT {STORED_COLUMNS} FROM {} ORDER BY label, id",
         table.quoted()
     );
     let mut stmt = conn.prepare(&sql)?;
-    let choices = stmt.query_map([], to_choice)?.collect::<Result<_, _>>()?;
-    Ok(choices)
+    let rows = stmt
+        .query_map([], StoredChoice::from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
+pub(crate) fn select_one(
+    conn: &Connection,
+    table: &TableName,
+    id: &ChoiceId,
+) -> Result<Option<StoredChoice>, InternalSqliteError> {
+    let sql = format!(
+        "SELECT {STORED_COLUMNS} FROM {} WHERE id = ?1",
+        table.quoted()
+    );
+    Ok(conn
+        .query_row(&sql, [id.as_str()], StoredChoice::from_row)
+        .optional()?)
+}
+
+// insert と update_label は OR ABORT にする。カラムの ON CONFLICT REPLACE で既存の行が消えるのを防ぐためで、トリガーの中の OR IGNORE もエラーになる
 pub(crate) fn insert(
     conn: &Connection,
     table: &TableName,
     id: &str,
     label: &str,
 ) -> Result<(), InternalSqliteError> {
-    let sql = format!("INSERT INTO {} (id, label) VALUES (?1, ?2)", table.quoted());
+    let sql = format!(
+        "INSERT OR ABORT INTO {} (id, label) VALUES (?1, ?2)",
+        table.quoted()
+    );
     conn.execute(&sql, [id, label])?;
     Ok(())
 }
@@ -59,7 +103,10 @@ pub(crate) fn update_label(
     id: &ChoiceId,
     label: &str,
 ) -> Result<usize, InternalSqliteError> {
-    let sql = format!("UPDATE {} SET label = ?1 WHERE id = ?2", table.quoted());
+    let sql = format!(
+        "UPDATE OR ABORT {} SET label = ?1 WHERE id = ?2",
+        table.quoted()
+    );
     Ok(conn.execute(&sql, [label, id.as_str()])?)
 }
 
@@ -72,9 +119,35 @@ pub(crate) fn delete(
     Ok(conn.execute(&sql, [id.as_str()])?)
 }
 
-fn to_choice(row: &Row) -> rusqlite::Result<Choice> {
-    Ok(Choice::new(
-        ChoiceId::new(row.get::<_, String>(0)?),
-        Label::new(row.get::<_, String>(1)?),
-    ))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_id_and_label_become_a_choice() {
+        let stored = StoredChoice {
+            id: Some("a".into()),
+            label: Some("A".into()),
+        };
+        let choice = stored.into_choice().unwrap();
+        assert_eq!(choice.id().as_str(), "a");
+        assert_eq!(choice.label().as_str(), "A");
+    }
+
+    #[test]
+    fn invalid_row_reports_the_id_when_it_is_text() {
+        let no_label = StoredChoice {
+            id: Some("a".into()),
+            label: None,
+        };
+        assert_eq!(
+            no_label.into_choice().unwrap_err(),
+            Some(ChoiceId::new("a"))
+        );
+        let no_id = StoredChoice {
+            id: None,
+            label: Some("A".into()),
+        };
+        assert_eq!(no_id.into_choice().unwrap_err(), None);
+    }
 }

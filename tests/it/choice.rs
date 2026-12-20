@@ -2,7 +2,10 @@ use rusqlite::Connection;
 use std::path::PathBuf;
 
 use notesql::choice::{Choice, ChoiceId};
-use notesql::{CreateChoiceError, Database, DeleteChoiceError, GetChoicesError, RenameChoiceError};
+use notesql::{
+    CreateChoiceError, Database, DeleteChoiceError, GetChoicesError, RenameChoiceError,
+    SqliteErrorKind,
+};
 
 const TODO: &str = include_str!("fixtures/todo.sql");
 
@@ -35,7 +38,7 @@ fn labels(choices: &[Choice]) -> Vec<&str> {
 }
 
 #[test]
-fn choices_are_ordered_by_label() {
+fn choices_of_todo_status_are_listed() {
     let (db, _) = open_todo("list");
     let choices = db.choices("todo_status").unwrap();
     assert_eq!(labels(&choices), ["Archived", "Done", "Open"]);
@@ -106,11 +109,16 @@ fn created_choice_gets_column_default() {
 #[test]
 fn duplicate_label_is_a_unique_violation() {
     let (db, _) = open_todo("duplicate");
-    let err = db.create_choice("todo_status", "Open").unwrap_err();
-    let CreateChoiceError::Sqlite(err) = err else {
-        panic!("unexpected {err:?}");
+    let Err(CreateChoiceError::Sqlite(e)) = db.create_choice("todo_status", "Open") else {
+        panic!("create should fail");
     };
-    assert_eq!(err.code(), Some(2067));
+    assert_eq!(e.kind(), &SqliteErrorKind::UniqueViolation);
+    let Err(RenameChoiceError::Sqlite(e)) =
+        db.rename_choice("todo_status", &ChoiceId::new("done"), "Open")
+    else {
+        panic!("rename should fail");
+    };
+    assert_eq!(e.kind(), &SqliteErrorKind::UniqueViolation);
 }
 
 #[test]
@@ -228,4 +236,221 @@ fn table_name_with_quote_space_and_keyword_works() {
     assert_eq!(labels(&db.choices(table).unwrap()), ["b"]);
     db.delete_choice(table, renamed.id()).unwrap();
     assert!(db.choices(table).unwrap().is_empty());
+}
+
+#[test]
+fn choices_are_ordered_by_label_then_id() {
+    let path = db_path("order");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+           INSERT INTO c VALUES ('b', 'X'), ('c', 'A'), ('a', 'X');"],
+    );
+    let db = Database::open(&path).unwrap();
+    let ids: Vec<String> = db
+        .choices("c")
+        .unwrap()
+        .iter()
+        .map(|c| c.id().to_string())
+        .collect();
+    assert_eq!(ids, ["c", "a", "b"]);
+}
+
+#[test]
+fn operations_see_a_table_created_after_open() {
+    let path = db_path("created_after_open");
+    apply(&path, &["CREATE TABLE other (x)"]);
+    let db = Database::open(&path).unwrap();
+    apply(&path, &[TODO]);
+    assert_eq!(
+        labels(&db.choices("todo_status").unwrap()),
+        ["Archived", "Done", "Open"]
+    );
+    db.create_choice("todo_tag", "new").unwrap();
+}
+
+#[test]
+fn column_conflict_clause_still_reports_a_unique_violation() {
+    for clause in ["IGNORE", "REPLACE"] {
+        let path = db_path(&format!("on_conflict_{clause}"));
+        apply(
+            &path,
+            &[&format!(
+                "CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE ON CONFLICT {clause});
+                 INSERT INTO c VALUES ('a', 'A'), ('b', 'B');"
+            )],
+        );
+        let db = Database::open(&path).unwrap();
+        let Err(CreateChoiceError::Sqlite(e)) = db.create_choice("c", "A") else {
+            panic!("{clause}: create should fail");
+        };
+        assert_eq!(e.kind(), &SqliteErrorKind::UniqueViolation, "{clause}");
+        let Err(RenameChoiceError::Sqlite(e)) = db.rename_choice("c", &ChoiceId::new("b"), "A")
+        else {
+            panic!("{clause}: rename should fail");
+        };
+        assert_eq!(e.kind(), &SqliteErrorKind::UniqueViolation, "{clause}");
+        assert_eq!(labels(&db.choices("c").unwrap()), ["A", "B"], "{clause}");
+    }
+}
+
+#[test]
+fn ignore_inside_a_trigger_becomes_an_error() {
+    let path = db_path("trigger_ignore");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+           CREATE TABLE log (k TEXT PRIMARY KEY);
+           CREATE TRIGGER c_log AFTER INSERT ON c BEGIN INSERT OR IGNORE INTO log VALUES ('x'); END;
+           INSERT INTO c VALUES ('a', 'A');"],
+    );
+    let db = Database::open(&path).unwrap();
+    let Err(CreateChoiceError::Sqlite(e)) = db.create_choice("c", "B") else {
+        panic!("create should fail");
+    };
+    assert_eq!(e.code(), Some(1555));
+    assert_eq!(labels(&db.choices("c").unwrap()), ["A"]);
+}
+
+#[test]
+fn failing_trigger_leaves_no_partial_write() {
+    let path = db_path("raise_fail");
+    let trigger = |event: &str| {
+        format!("CREATE TRIGGER c_{event} AFTER {event} ON c BEGIN SELECT RAISE(FAIL, 'no'); END;")
+    };
+    apply(
+        &path,
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+             INSERT INTO c VALUES ('a', 'A');",
+            &trigger("INSERT"),
+            &trigger("UPDATE"),
+            &trigger("DELETE"),
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    let a = ChoiceId::new("a");
+    assert!(db.create_choice("c", "B").is_err());
+    assert!(db.rename_choice("c", &a, "B").is_err());
+    assert!(db.delete_choice("c", &a).is_err());
+    assert_eq!(labels(&db.choices("c").unwrap()), ["A"]);
+}
+
+#[test]
+fn create_and_rename_return_the_stored_label() {
+    let path = db_path("trimmed");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+           CREATE TRIGGER c_ins AFTER INSERT ON c
+             BEGIN UPDATE c SET label = trim(new.label) WHERE id = new.id; END;
+           CREATE TRIGGER c_upd AFTER UPDATE OF label ON c
+             BEGIN UPDATE c SET label = trim(new.label) WHERE id = new.id AND label <> trim(new.label); END;"],
+    );
+    let db = Database::open(&path).unwrap();
+    let created = db.create_choice("c", "  Y ").unwrap();
+    assert_eq!(created.label().as_str(), "Y");
+    let renamed = db.rename_choice("c", created.id(), "  X  ").unwrap();
+    assert_eq!(renamed.label().as_str(), "X");
+    assert_eq!(labels(&db.choices("c").unwrap()), ["X"]);
+}
+
+#[test]
+fn rename_returns_the_stored_id() {
+    let path = db_path("nocase_id");
+    apply(
+        &path,
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
+           INSERT INTO c VALUES ('abc', 'A');",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    let renamed = db.rename_choice("c", &ChoiceId::new("ABC"), "B").unwrap();
+    assert_eq!(renamed.id().as_str(), "abc");
+}
+
+#[test]
+fn create_that_stores_nothing_is_not_stored() {
+    let path = db_path("ignored_insert");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+           CREATE TRIGGER c_skip BEFORE INSERT ON c WHEN new.label = ''
+             BEGIN SELECT RAISE(IGNORE); END;"],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.create_choice("c", "").unwrap_err(),
+        CreateChoiceError::NotStored
+    );
+    assert!(db.choices("c").unwrap().is_empty());
+}
+
+#[test]
+fn rename_that_changes_nothing_visible_is_not_stored() {
+    let path = db_path("ignored_update");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+           INSERT INTO c VALUES ('a', 'A');
+           CREATE TRIGGER c_del AFTER UPDATE OF label ON c
+             BEGIN DELETE FROM c WHERE id = new.id; END;"],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.rename_choice("c", &ChoiceId::new("a"), "B").unwrap_err(),
+        RenameChoiceError::NotStored
+    );
+    assert_eq!(labels(&db.choices("c").unwrap()), ["A"]);
+}
+
+#[test]
+fn choices_reports_a_row_with_a_non_text_label() {
+    let path = db_path("blob_label");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+           INSERT INTO c VALUES ('a', 'A'), ('b', x'00ff');"],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.choices("c").unwrap_err(),
+        GetChoicesError::InvalidRow(Some(ChoiceId::new("b")))
+    );
+}
+
+#[test]
+fn choices_reports_a_row_with_a_null_id() {
+    let path = db_path("null_id");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+           INSERT INTO c VALUES (NULL, 'A');"],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.choices("c").unwrap_err(),
+        GetChoicesError::InvalidRow(None)
+    );
+}
+
+#[test]
+fn referenced_choice_without_on_delete_is_still_referenced() {
+    let path = db_path("no_action");
+    apply(
+        &path,
+        &[
+            "CREATE TABLE kind (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+             CREATE TABLE item (id TEXT PRIMARY KEY, kind TEXT REFERENCES kind(id));
+             INSERT INTO kind VALUES ('k', 'K');
+             INSERT INTO item VALUES ('i', 'k');",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.delete_choice("kind", &ChoiceId::new("k")).unwrap_err(),
+        DeleteChoiceError::StillReferenced
+    );
+    assert_eq!(labels(&db.choices("kind").unwrap()), ["K"]);
 }
