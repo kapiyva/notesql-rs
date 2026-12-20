@@ -48,15 +48,8 @@ impl Database {
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| DeleteChoiceError::NotChoiceTable(table.to_owned()))?;
-        let to_delete_error = |err: InternalSqliteError| {
-            let err = SqliteError::from(err);
-            match err.kind() {
-                SqliteErrorKind::ForeignKeyViolation => DeleteChoiceError::StillReferenced,
-                _ => DeleteChoiceError::Sqlite(err),
-            }
-        };
         connection::with_savepoint(&self.conn, || {
-            let deleted = choice::delete(&self.conn, table, id).map_err(to_delete_error)?;
+            let deleted = choice::delete(&self.conn, table, id)?;
             match deleted {
                 0 => Err(DeleteChoiceError::ChoiceNotFound(id.clone())),
                 _ => Ok(()),
@@ -160,6 +153,10 @@ pub enum DeleteChoiceError {
 
 impl From<InternalSqliteError> for DeleteChoiceError {
     fn from(err: InternalSqliteError) -> Self {
-        Self::Sqlite(err.into())
+        let err = SqliteError::from(err);
+        match err.kind() {
+            SqliteErrorKind::ForeignKeyViolation => Self::StillReferenced,
+            _ => Self::Sqlite(err),
+        }
     }
 }

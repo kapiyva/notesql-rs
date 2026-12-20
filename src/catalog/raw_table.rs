@@ -75,22 +75,25 @@ struct ColumnRow {
 
 impl ColumnRow {
     fn read_all(conn: &Connection) -> Result<Vec<Self>, InternalSqliteError> {
-        let to_row = |row: &Row<'_>| {
-            Ok(Self {
-                table: TableName::new(row.get::<_, String>(0)?),
-                name: row.get(1)?,
-                declared_type: row.get(2)?,
-                not_null: row.get(3)?,
-                pk_position: row.get(4)?,
-            })
-        };
         let mut stmt = conn.prepare(&format!(
             "SELECT t.name, c.name, c.type, c.\"notnull\", c.pk \
              FROM ({USER_TABLES}) t JOIN pragma_table_info(t.name) c \
              ORDER BY t.name, c.cid"
         ))?;
-        let rows = stmt.query_map([], to_row)?.collect::<Result<_, _>>()?;
+        let rows = stmt
+            .query_map([], Self::from_row)?
+            .collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            table: TableName::new(row.get::<_, String>(0)?),
+            name: row.get(1)?,
+            declared_type: row.get(2)?,
+            not_null: row.get(3)?,
+            pk_position: row.get(4)?,
+        })
     }
 }
 
@@ -103,23 +106,26 @@ pub(super) struct ForeignKeyRow {
 
 impl ForeignKeyRow {
     fn read_all(conn: &Connection) -> Result<Vec<Self>, InternalSqliteError> {
-        let to_row = |row: &Row<'_>| {
-            Ok(Self {
-                table: TableName::new(row.get::<_, String>(0)?),
-                key_id: row.get(1)?,
-                column: row.get(2)?,
-                target: RawForeignKeyTarget {
-                    table: row.get(3)?,
-                    column: row.get(4)?,
-                },
-            })
-        };
         let mut stmt = conn.prepare(&format!(
             "SELECT t.name, f.id, f.\"from\", f.\"table\", f.\"to\" \
              FROM ({USER_TABLES}) t JOIN pragma_foreign_key_list(t.name) f"
         ))?;
-        let rows = stmt.query_map([], to_row)?.collect::<Result<_, _>>()?;
+        let rows = stmt
+            .query_map([], Self::from_row)?
+            .collect::<Result<_, _>>()?;
         Ok(rows)
+    }
+
+    fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            table: TableName::new(row.get::<_, String>(0)?),
+            key_id: row.get(1)?,
+            column: row.get(2)?,
+            target: RawForeignKeyTarget {
+                table: row.get(3)?,
+                column: row.get(4)?,
+            },
+        })
     }
 }
 
