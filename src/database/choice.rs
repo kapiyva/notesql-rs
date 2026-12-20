@@ -1,5 +1,5 @@
 use super::{Database, connection};
-use crate::choice::{self, Choice, ChoiceId, StoredChoice};
+use crate::choice::{self, Choice, ChoiceId, ReadChoiceError};
 use crate::error::{InternalSqliteError, SqliteError, SqliteErrorKind};
 
 impl Database {
@@ -8,11 +8,7 @@ impl Database {
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| GetChoicesError::NotChoiceTable(table.to_owned()))?;
-        choice::select_all(&self.conn, table)?
-            .into_iter()
-            .map(StoredChoice::into_choice)
-            .collect::<Result<_, _>>()
-            .map_err(GetChoicesError::InvalidRow)
+        Ok(choice::select_all(&self.conn, table)?)
     }
 
     pub fn create_choice(&self, table: &str, label: &str) -> Result<Choice, CreateChoiceError> {
@@ -23,9 +19,7 @@ impl Database {
         let id = ChoiceId::new(self.new_uuid()?);
         connection::with_savepoint(&self.conn, || {
             choice::insert(&self.conn, table, id.as_str(), label)?;
-            choice::select_one(&self.conn, table, &id)?
-                .and_then(|stored| stored.into_choice().ok())
-                .ok_or(CreateChoiceError::NotStored)
+            choice::select_one(&self.conn, table, &id)?.ok_or(CreateChoiceError::NotStored)
         })
     }
 
@@ -44,9 +38,7 @@ impl Database {
             if updated == 0 {
                 return Err(RenameChoiceError::ChoiceNotFound(id.clone()));
             }
-            choice::select_one(&self.conn, table, id)?
-                .and_then(|stored| stored.into_choice().ok())
-                .ok_or(RenameChoiceError::NotStored)
+            choice::select_one(&self.conn, table, id)?.ok_or(RenameChoiceError::NotStored)
         })
     }
 
@@ -84,6 +76,15 @@ pub enum GetChoicesError {
     Sqlite(SqliteError),
 }
 
+impl From<ReadChoiceError> for GetChoicesError {
+    fn from(err: ReadChoiceError) -> Self {
+        match err {
+            ReadChoiceError::Sqlite(err) => Self::Sqlite(err.into()),
+            ReadChoiceError::InvalidRow(id) => Self::InvalidRow(id),
+        }
+    }
+}
+
 impl From<InternalSqliteError> for GetChoicesError {
     fn from(err: InternalSqliteError) -> Self {
         Self::Sqlite(err.into())
@@ -99,6 +100,15 @@ pub enum CreateChoiceError {
     NotStored,
     #[error(transparent)]
     Sqlite(SqliteError),
+}
+
+impl From<ReadChoiceError> for CreateChoiceError {
+    fn from(err: ReadChoiceError) -> Self {
+        match err {
+            ReadChoiceError::Sqlite(err) => Self::Sqlite(err.into()),
+            ReadChoiceError::InvalidRow(_) => Self::NotStored,
+        }
+    }
 }
 
 impl From<InternalSqliteError> for CreateChoiceError {
@@ -118,6 +128,15 @@ pub enum RenameChoiceError {
     NotStored,
     #[error(transparent)]
     Sqlite(SqliteError),
+}
+
+impl From<ReadChoiceError> for RenameChoiceError {
+    fn from(err: ReadChoiceError) -> Self {
+        match err {
+            ReadChoiceError::Sqlite(err) => Self::Sqlite(err.into()),
+            ReadChoiceError::InvalidRow(_) => Self::NotStored,
+        }
+    }
 }
 
 impl From<InternalSqliteError> for RenameChoiceError {
