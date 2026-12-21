@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use self::connection::OpenMode;
-use crate::catalog::{self, Catalog};
+use crate::catalog::{Catalog, RawTables};
 use crate::error::{InternalSqliteError, SqliteError};
 
 pub struct Database {
@@ -45,7 +45,7 @@ impl Database {
     }
 
     fn current_catalog(&self) -> Result<Arc<Catalog>, InternalSqliteError> {
-        let stale = self.cached.borrow().is_stale(&self.conn)?;
+        let stale = connection::schema_version(&self.conn)? != self.cached.borrow().schema_version;
         if stale {
             let fresh = CachedCatalog::read(&self.conn)?;
             // ロールバックで schema_version も戻り、別の変更で同じ番号が再び使われるため保存しない
@@ -107,17 +107,13 @@ impl CachedCatalog {
     fn read(conn: &Connection) -> Result<Self, InternalSqliteError> {
         connection::with_savepoint(conn, || {
             let schema_version = connection::schema_version(conn)?;
-            let tables = catalog::read_raw_tables(conn)?;
+            let tables = RawTables::read(conn)?;
             let catalog = Arc::new(Catalog::parse(tables));
             Ok(Self {
                 catalog,
                 schema_version,
             })
         })
-    }
-
-    fn is_stale(&self, conn: &Connection) -> Result<bool, InternalSqliteError> {
-        Ok(connection::schema_version(conn)? != self.schema_version)
     }
 }
 

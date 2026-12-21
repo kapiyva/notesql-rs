@@ -1,5 +1,5 @@
 use super::{Database, connection};
-use crate::choice::{self, Choice, ChoiceId, ReadChoiceError};
+use crate::choice::{self, Choice, ChoiceId, Label, ReadChoiceError};
 use crate::error::{InternalSqliteError, SqliteError, SqliteErrorKind};
 
 impl Database {
@@ -16,10 +16,10 @@ impl Database {
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| CreateChoiceError::NotChoiceTable(table.to_owned()))?;
-        let id = ChoiceId::new(self.new_uuid()?);
+        let new = Choice::new(ChoiceId::new(self.new_uuid()?), Label::new(label));
         connection::with_savepoint(&self.conn, || {
-            choice::insert(&self.conn, table, id.as_str(), label)?;
-            choice::select_one(&self.conn, table, &id)?.ok_or(CreateChoiceError::NotStored)
+            choice::save(&self.conn, table, &new)?;
+            choice::select_one(&self.conn, table, new.id())?.ok_or(CreateChoiceError::NotStored)
         })
     }
 
@@ -34,10 +34,9 @@ impl Database {
             .find_choice_table(table)
             .ok_or_else(|| RenameChoiceError::NotChoiceTable(table.to_owned()))?;
         connection::with_savepoint(&self.conn, || {
-            let updated = choice::update_label(&self.conn, table, id, label)?;
-            if updated == 0 {
-                return Err(RenameChoiceError::ChoiceNotFound(id.clone()));
-            }
+            let current = choice::select_one(&self.conn, table, id)?
+                .ok_or_else(|| RenameChoiceError::ChoiceNotFound(id.clone()))?;
+            choice::save(&self.conn, table, &current.with_label(Label::new(label)))?;
             choice::select_one(&self.conn, table, id)?.ok_or(RenameChoiceError::NotStored)
         })
     }
