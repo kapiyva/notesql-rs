@@ -58,13 +58,13 @@ fn names(tables: &[RawTable]) -> impl Iterator<Item = TableName> {
 }
 
 fn matches_shape(table: &RawTable, columns: &[ColumnShape]) -> bool {
-    has_text_id_primary_key(table) && columns.iter().all(|c| has_column(table, c))
+    has_not_null_text_id_primary_key(table) && columns.iter().all(|c| has_column(table, c))
 }
 
-fn has_text_id_primary_key(table: &RawTable) -> bool {
+fn has_not_null_text_id_primary_key(table: &RawTable) -> bool {
     let mut keys = table.columns.iter().filter(|c| c.pk_position > 0);
     match (keys.next(), keys.next()) {
-        (Some(key), None) => key.name == "id" && is_text(key),
+        (Some(key), None) => key.name == "id" && is_text(key) && key.not_null,
         _ => false,
     }
 }
@@ -141,7 +141,7 @@ mod tests {
         let classified = ClassifiedTables::new(vec![table(
             "t",
             vec![
-                column("id", "TEXT", false, 1),
+                column("id", "TEXT", true, 1),
                 column("label", "TEXT", false, 0),
             ],
             Vec::new(),
@@ -150,18 +150,32 @@ mod tests {
     }
 
     #[test]
+    fn nullable_id_is_neither_note_nor_choice() {
+        let mut note = note_columns();
+        find_column(&mut note, "id").not_null = false;
+        let mut choice = choice_columns();
+        find_column(&mut choice, "id").not_null = false;
+        let classified = ClassifiedTables::new(vec![
+            table("n", note, Vec::new()),
+            table("c", choice, Vec::new()),
+        ]);
+        assert!(classified.notes.is_empty());
+        assert!(classified.choices.is_empty());
+    }
+
+    #[test]
     fn composite_or_non_text_primary_key_is_rejected() {
         let composite = vec![
-            column("id", "TEXT", false, 1),
+            column("id", "TEXT", true, 1),
             column("other", "TEXT", false, 2),
             column("label", "TEXT", true, 0),
         ];
         let integer = vec![
-            column("id", "INTEGER", false, 1),
+            column("id", "INTEGER", true, 1),
             column("label", "TEXT", true, 0),
         ];
         let wrong_name = vec![
-            column("key", "TEXT", false, 1),
+            column("key", "TEXT", true, 1),
             column("label", "TEXT", true, 0),
         ];
         let classified = ClassifiedTables::new(vec![
@@ -215,7 +229,7 @@ mod tests {
         let classified = ClassifiedTables::new(vec![table(
             "t",
             vec![
-                column("id", "TEXT", false, 1),
+                column("id", "TEXT", true, 1),
                 column("label", "INTEGER", true, 0),
             ],
             Vec::new(),
@@ -228,7 +242,7 @@ mod tests {
         let classified = ClassifiedTables::new(vec![table(
             "t",
             vec![
-                column("id", "TEXT", false, 0),
+                column("id", "TEXT", true, 0),
                 column("label", "TEXT", true, 0),
             ],
             Vec::new(),

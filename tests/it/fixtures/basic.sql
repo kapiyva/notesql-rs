@@ -2,7 +2,7 @@
 -- Safe to re-apply to an existing database (Convention 8).
 
 CREATE TABLE IF NOT EXISTS basic_note (
-    id         TEXT PRIMARY KEY,
+    id         TEXT PRIMARY KEY NOT NULL,
     title      TEXT,
     body       TEXT NOT NULL,
     created_at TEXT NOT NULL,

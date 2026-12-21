@@ -10,23 +10,27 @@ const USER_TABLES: &str = "SELECT name FROM sqlite_master \
      AND sql NOT LIKE 'CREATE VIRTUAL TABLE%'";
 
 #[derive(Debug)]
+pub(crate) struct RawTables(pub(super) Vec<RawTable>);
+
+pub(crate) fn read_raw_tables(conn: &Connection) -> Result<RawTables, InternalSqliteError> {
+    let mut foreign_keys_by_table = group_by_table(read_foreign_key_rows(conn)?, |row| &row.table);
+    let to_table = |(name, rows): (TableName, Vec<ColumnRow>)| {
+        let foreign_keys = foreign_keys_by_table.remove(&name).unwrap_or_default();
+        RawTable::from_rows(name, rows, &foreign_keys)
+    };
+    let columns_by_table = group_by_table(read_column_rows(conn)?, |row| &row.table);
+    Ok(RawTables(
+        columns_by_table.into_iter().map(to_table).collect(),
+    ))
+}
+
+#[derive(Debug)]
 pub(super) struct RawTable {
     pub(super) name: TableName,
     pub(super) columns: Vec<RawColumn>,
 }
 
 impl RawTable {
-    pub(super) fn read_all(conn: &Connection) -> Result<Vec<Self>, InternalSqliteError> {
-        let mut foreign_keys_by_table =
-            group_by_table(ForeignKeyRow::read_all(conn)?, |row| &row.table);
-        let to_table = |(name, rows): (TableName, Vec<ColumnRow>)| {
-            let foreign_keys = foreign_keys_by_table.remove(&name).unwrap_or_default();
-            Self::from_rows(name, rows, &foreign_keys)
-        };
-        let columns_by_table = group_by_table(ColumnRow::read_all(conn)?, |row| &row.table);
-        Ok(columns_by_table.into_iter().map(to_table).collect())
-    }
-
     fn from_rows(name: TableName, rows: Vec<ColumnRow>, foreign_keys: &[ForeignKeyRow]) -> Self {
         let columns = {
             let to_column = |row: ColumnRow| RawColumn {
@@ -74,18 +78,6 @@ struct ColumnRow {
 }
 
 impl ColumnRow {
-    fn read_all(conn: &Connection) -> Result<Vec<Self>, InternalSqliteError> {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT t.name, c.name, c.type, c.\"notnull\", c.pk \
-             FROM ({USER_TABLES}) t JOIN pragma_table_info(t.name) c \
-             ORDER BY t.name, c.cid"
-        ))?;
-        let rows = stmt
-            .query_map([], Self::from_row)?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
-    }
-
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             table: TableName::new(row.get::<_, String>(0)?),
@@ -105,17 +97,6 @@ pub(super) struct ForeignKeyRow {
 }
 
 impl ForeignKeyRow {
-    fn read_all(conn: &Connection) -> Result<Vec<Self>, InternalSqliteError> {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT t.name, f.id, f.\"from\", f.\"table\", f.\"to\" \
-             FROM ({USER_TABLES}) t JOIN pragma_foreign_key_list(t.name) f"
-        ))?;
-        let rows = stmt
-            .query_map([], Self::from_row)?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
-    }
-
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             table: TableName::new(row.get::<_, String>(0)?),
@@ -127,6 +108,29 @@ impl ForeignKeyRow {
             },
         })
     }
+}
+
+fn read_column_rows(conn: &Connection) -> Result<Vec<ColumnRow>, InternalSqliteError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT t.name, c.name, c.type, c.\"notnull\", c.pk \
+         FROM ({USER_TABLES}) t JOIN pragma_table_info(t.name) c \
+         ORDER BY t.name, c.cid"
+    ))?;
+    let rows = stmt
+        .query_map([], ColumnRow::from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+fn read_foreign_key_rows(conn: &Connection) -> Result<Vec<ForeignKeyRow>, InternalSqliteError> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT t.name, f.id, f.\"from\", f.\"table\", f.\"to\" \
+         FROM ({USER_TABLES}) t JOIN pragma_foreign_key_list(t.name) f"
+    ))?;
+    let rows = stmt
+        .query_map([], ForeignKeyRow::from_row)?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 fn group_by_table<T>(
@@ -207,7 +211,7 @@ pub(in crate::catalog) mod test_support {
 
     pub(in crate::catalog) fn note_columns() -> Vec<RawColumn> {
         vec![
-            column("id", "TEXT", false, 1),
+            column("id", "TEXT", true, 1),
             column("title", "TEXT", false, 0),
             column("body", "TEXT", true, 0),
             column("created_at", "TEXT", true, 0),
@@ -217,7 +221,7 @@ pub(in crate::catalog) mod test_support {
 
     pub(in crate::catalog) fn choice_columns() -> Vec<RawColumn> {
         vec![
-            column("id", "TEXT", false, 1),
+            column("id", "TEXT", true, 1),
             column("label", "TEXT", true, 0),
         ]
     }

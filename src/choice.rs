@@ -127,7 +127,7 @@ mod tests {
     fn table_with(rows: &str) -> (Connection, TableName) {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(&format!(
-            "CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL); INSERT INTO c VALUES {rows};"
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL); INSERT INTO c VALUES {rows};"
         ))
         .unwrap();
         (conn, TableName::new("c"))
@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn non_text_id_is_an_invalid_row_without_id() {
-        let (conn, table) = table_with("(NULL, 'A')");
+        let (conn, table) = table_with("(x'00ff', 'A')");
         let Err(ReadChoiceError::InvalidRow(id)) = select_all(&conn, &table) else {
             panic!("expected an invalid row");
         };

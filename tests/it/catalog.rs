@@ -76,7 +76,7 @@ fn personal_table_is_ignored() {
         &path,
         &[
             BASIC,
-            "CREATE TABLE memo (key TEXT PRIMARY KEY, text TEXT, label TEXT NOT NULL)",
+            "CREATE TABLE memo (key TEXT PRIMARY KEY NOT NULL, text TEXT, label TEXT NOT NULL)",
         ],
     );
     let db = Database::open(&path).unwrap();
@@ -86,9 +86,42 @@ fn personal_table_is_ignored() {
 #[test]
 fn nullable_label_is_not_choice() {
     let path = db_path("nullable_label");
-    apply(&path, &["CREATE TABLE t (id TEXT PRIMARY KEY, label TEXT)"]);
+    apply(
+        &path,
+        &["CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, label TEXT)"],
+    );
     let db = Database::open(&path).unwrap();
     assert_eq!(names(&db), (strs(&[]), strs(&[])));
+}
+
+#[test]
+fn nullable_id_is_neither_note_nor_choice() {
+    let path = db_path("nullable_id");
+    apply(
+        &path,
+        &[
+            "CREATE TABLE n (id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL)",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&[]), strs(&[])));
+}
+
+#[test]
+fn without_rowid_and_strict_tables_are_recognised_without_explicit_not_null() {
+    let path = db_path("implicit_not_null");
+    apply(
+        &path,
+        &[
+            "CREATE TABLE n (id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL) STRICT",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(names(&db), (strs(&["n"]), strs(&["c"])));
 }
 
 #[test]
@@ -97,7 +130,7 @@ fn table_with_both_shapes_is_note_only() {
     apply(
         &path,
         &["CREATE TABLE both_t (
-            id TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY NOT NULL,
             title TEXT,
             body TEXT NOT NULL,
             created_at TEXT NOT NULL,
@@ -323,7 +356,7 @@ fn properties_with_relations_self_links_and_unusual_foreign_keys() {
     let note = |name: &str, extra: &str| {
         format!(
             "CREATE TABLE {name} (
-                id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL{extra}
             );"
         )
@@ -331,7 +364,7 @@ fn properties_with_relations_self_links_and_unusual_foreign_keys() {
     apply(
         &path,
         &[
-            "CREATE TABLE Kind (id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE);",
+            "CREATE TABLE Kind (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL UNIQUE);",
             &note("project", ""),
             &note(
                 "task",
@@ -378,7 +411,7 @@ fn tables_and_junction_properties_are_in_name_order() {
     let note = |name: &str| {
         format!(
             "CREATE TABLE {name} (
-                id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL
             );"
         )
@@ -386,8 +419,8 @@ fn tables_and_junction_properties_are_in_name_order() {
     apply(
         &path,
         &[
-            "CREATE TABLE tag_b (id TEXT PRIMARY KEY, label TEXT NOT NULL);
-             CREATE TABLE tag_a (id TEXT PRIMARY KEY, label TEXT NOT NULL);",
+            "CREATE TABLE tag_b (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+             CREATE TABLE tag_a (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
             &note("note_b"),
             &note("note_a"),
             "CREATE TABLE link_b (note REFERENCES note_a(id), second REFERENCES tag_b(id));
@@ -414,7 +447,7 @@ fn foreign_key_does_not_affect_same_named_column_of_another_table() {
     let note = |name: &str, status: &str| {
         format!(
             "CREATE TABLE {name} (
-                id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL,
+                id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, {status}
             );"
         )
@@ -422,7 +455,7 @@ fn foreign_key_does_not_affect_same_named_column_of_another_table() {
     apply(
         &path,
         &[
-            "CREATE TABLE state (id TEXT PRIMARY KEY, label TEXT NOT NULL);",
+            "CREATE TABLE state (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
             &note("linked", "status TEXT REFERENCES state(id)"),
             &note("plain", "status TEXT"),
         ],

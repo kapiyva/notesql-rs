@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use self::connection::OpenMode;
-use crate::catalog::Catalog;
+use crate::catalog::{self, Catalog};
 use crate::error::{InternalSqliteError, SqliteError};
 
 pub struct Database {
@@ -107,7 +107,8 @@ impl CachedCatalog {
     fn read(conn: &Connection) -> Result<Self, InternalSqliteError> {
         connection::with_savepoint(conn, || {
             let schema_version = connection::schema_version(conn)?;
-            let catalog = Arc::new(Catalog::read(conn)?);
+            let tables = catalog::read_raw_tables(conn)?;
+            let catalog = Arc::new(Catalog::parse(tables));
             Ok(Self {
                 catalog,
                 schema_version,
@@ -129,7 +130,7 @@ mod tests {
         let db = Database::create(":memory:").unwrap();
         db.conn
             .execute_batch(
-                "BEGIN; CREATE TABLE n(id TEXT PRIMARY KEY, title TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
+                "BEGIN; CREATE TABLE n(id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
             )
             .unwrap();
         let catalog = db.catalog().unwrap();
@@ -145,8 +146,9 @@ mod tests {
     #[test]
     fn catalog_read_in_rolled_back_transaction_is_not_kept() {
         let db = Database::create(":memory:").unwrap();
-        let create =
-            |name: &str| format!("CREATE TABLE {name}(id TEXT PRIMARY KEY, label TEXT NOT NULL)");
+        let create = |name: &str| {
+            format!("CREATE TABLE {name}(id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL)")
+        };
         db.conn.execute_batch("BEGIN").unwrap();
         db.conn.execute_batch(&create("rolled_back")).unwrap();
         assert_eq!(
