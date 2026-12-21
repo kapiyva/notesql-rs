@@ -51,10 +51,12 @@ notesql は、[note.sql](https://github.com/kapiyva/note.sql) の規約に従う
 - 求めたい値が主語になるように書く。その値を求めるためだけの中間変数は、ブロックに閉じ込める(例: `let properties = { let to_property_schema = …; … };`)。関数全体が 1 つの値を求めているなら、ブロックは足さない
 - `map` などに渡すクロージャが複数行になるときは、先に名前を付けてから渡す(例: `.map(to_property_schema)`)。1 行で済むものはそのまま書く
 - 囲んでいる関数の文脈がなくても意味が通る処理は、クロージャにせず関数にする
-- 関数の置き方は次のように分ける
-  - その型の値についての問い合わせや変換は、メソッドにする(例: `ReferenceTarget::to_property_kind`)
-  - その型の値を作る処理は、関連関数にする(例: `NoteTable::from_raw`、`Catalog::parse`)
-  - どちらでもない補助は、使うファイルの中のただの関数にする(例: `without_ambiguous_names`)。渡された一覧から選ぶだけの関数(例: `find_reference_target`)や、読んだままの型(`RawTable` など)を規約に照らして解釈する関数(例: `matches_shape`)も、ここに入る
+- 関数の置き方は、戻り値の型ではなく、関数の主な目的で決める。次の順に判断する
+  1. 特定の型の値を作る・変換することが主な目的なら、副作用があっても、その型の関連関数にする(例: `RawTables::read`、`Catalog::parse`、`ColumnRow::from_row`)。その型の値についての問い合わせや変換は、メソッドにする(例: `ReferenceTarget::to_property_kind`)
+  2. 概念に対する問い合わせや書き込みなどの操作なら、その概念のモジュールの関数にする(例: `choice::select_all`、`choice::insert`、`connection::schema_version`)
+  3. 特定の型を作るのを補助するだけの処理や、どちらでもない補助は、使うファイルの中の非公開の関数にする(例: `select_column_rows`、`without_ambiguous_names`、`matches_shape`)
+- データベースに触れる関数の名前は、`Type::read`(データベースから型を作る)、`module::select_*`(問い合わせる)、`module::insert` などの書き込みの動詞(変更する)に分ける。既にある値から型を作る関数は `Type::parse` や `Type::from_*` にする
+- 存在しないかもしれない値は `Option` で返し、ないときの判断はワークフローに任せる。部品に「ないならエラー」の判断を持たせない
 
 ### import の順序
 

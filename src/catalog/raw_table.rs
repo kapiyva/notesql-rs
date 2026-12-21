@@ -12,16 +12,17 @@ const USER_TABLES: &str = "SELECT name FROM sqlite_master \
 #[derive(Debug)]
 pub(crate) struct RawTables(pub(super) Vec<RawTable>);
 
-pub(crate) fn read_raw_tables(conn: &Connection) -> Result<RawTables, InternalSqliteError> {
-    let mut foreign_keys_by_table = group_by_table(read_foreign_key_rows(conn)?, |row| &row.table);
-    let to_table = |(name, rows): (TableName, Vec<ColumnRow>)| {
-        let foreign_keys = foreign_keys_by_table.remove(&name).unwrap_or_default();
-        RawTable::from_rows(name, rows, &foreign_keys)
-    };
-    let columns_by_table = group_by_table(read_column_rows(conn)?, |row| &row.table);
-    Ok(RawTables(
-        columns_by_table.into_iter().map(to_table).collect(),
-    ))
+impl RawTables {
+    pub(crate) fn read(conn: &Connection) -> Result<Self, InternalSqliteError> {
+        let mut foreign_keys_by_table =
+            group_by_table(select_foreign_key_rows(conn)?, |row| &row.table);
+        let to_table = |(name, rows): (TableName, Vec<ColumnRow>)| {
+            let foreign_keys = foreign_keys_by_table.remove(&name).unwrap_or_default();
+            RawTable::from_rows(name, rows, &foreign_keys)
+        };
+        let columns_by_table = group_by_table(select_column_rows(conn)?, |row| &row.table);
+        Ok(Self(columns_by_table.into_iter().map(to_table).collect()))
+    }
 }
 
 #[derive(Debug)]
@@ -110,7 +111,7 @@ impl ForeignKeyRow {
     }
 }
 
-fn read_column_rows(conn: &Connection) -> Result<Vec<ColumnRow>, InternalSqliteError> {
+fn select_column_rows(conn: &Connection) -> Result<Vec<ColumnRow>, InternalSqliteError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT t.name, c.name, c.type, c.\"notnull\", c.pk \
          FROM ({USER_TABLES}) t JOIN pragma_table_info(t.name) c \
@@ -122,7 +123,7 @@ fn read_column_rows(conn: &Connection) -> Result<Vec<ColumnRow>, InternalSqliteE
     Ok(rows)
 }
 
-fn read_foreign_key_rows(conn: &Connection) -> Result<Vec<ForeignKeyRow>, InternalSqliteError> {
+fn select_foreign_key_rows(conn: &Connection) -> Result<Vec<ForeignKeyRow>, InternalSqliteError> {
     let mut stmt = conn.prepare(&format!(
         "SELECT t.name, f.id, f.\"from\", f.\"table\", f.\"to\" \
          FROM ({USER_TABLES}) t JOIN pragma_foreign_key_list(t.name) f"

@@ -13,7 +13,7 @@ mod value_type;
 pub use note_schema::NoteSchema;
 pub use property_name::PropertyName;
 pub use property_schema::{Cardinality, PropertyKind, PropertySchema};
-pub(crate) use raw_table::{RawTables, read_raw_tables};
+pub(crate) use raw_table::RawTables;
 pub use table_name::TableName;
 pub use value_type::ValueType;
 
@@ -65,7 +65,7 @@ mod tests {
     fn read(sql: &str) -> Catalog {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(sql).unwrap();
-        Catalog::parse(read_raw_tables(&conn).unwrap())
+        Catalog::parse(RawTables::read(&conn).unwrap())
     }
 
     #[test]
