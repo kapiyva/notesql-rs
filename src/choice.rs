@@ -27,6 +27,10 @@ impl Choice {
     pub fn label(&self) -> &Label {
         &self.label
     }
+
+    pub(crate) fn with_label(self, label: Label) -> Self {
+        Self { label, ..self }
+    }
 }
 
 const SELECTED_COLUMNS: &str = "CASE WHEN typeof(id) = 'text' THEN id END, \
@@ -60,32 +64,19 @@ pub(crate) fn select_one(
     row.transpose().map_err(ReadChoiceError::InvalidRow)
 }
 
-// insert と update_label は OR ABORT にする。カラムの ON CONFLICT REPLACE で既存の行が消えるのを防ぐためで、トリガーの中の OR IGNORE もエラーになる
-pub(crate) fn insert(
+// OR ABORT にする。カラムの ON CONFLICT REPLACE で既存の行が消えるのを防ぐためで、トリガーの中の OR IGNORE もエラーになる
+pub(crate) fn save(
     conn: &Connection,
     table: &TableName,
-    id: &str,
-    label: &str,
+    choice: &Choice,
 ) -> Result<(), InternalSqliteError> {
     let sql = format!(
-        "INSERT OR ABORT INTO {} (id, label) VALUES (?1, ?2)",
+        "INSERT OR ABORT INTO {} (id, label) VALUES (?1, ?2) \
+         ON CONFLICT (id) DO UPDATE SET label = excluded.label",
         table.quoted()
     );
-    conn.execute(&sql, [id, label])?;
+    conn.execute(&sql, [choice.id.as_str(), choice.label.as_str()])?;
     Ok(())
-}
-
-pub(crate) fn update_label(
-    conn: &Connection,
-    table: &TableName,
-    id: &ChoiceId,
-    label: &str,
-) -> Result<usize, InternalSqliteError> {
-    let sql = format!(
-        "UPDATE OR ABORT {} SET label = ?1 WHERE id = ?2",
-        table.quoted()
-    );
-    Ok(conn.execute(&sql, [label, id.as_str()])?)
 }
 
 pub(crate) fn delete(
