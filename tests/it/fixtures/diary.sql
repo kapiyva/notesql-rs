@@ -2,7 +2,7 @@
 -- Safe to re-apply to an existing database (Convention 8).
 
 CREATE TABLE IF NOT EXISTS diary_entry (
-    id         TEXT PRIMARY KEY,
+    id         TEXT PRIMARY KEY NOT NULL,
     title      TEXT,
     body       TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS diary_entry (
 
 -- Multi-value property (Convention 2): entries and tags, many-to-many.
 CREATE TABLE IF NOT EXISTS diary_tag (
-    id    TEXT PRIMARY KEY,      -- UUID recommended
+    id    TEXT PRIMARY KEY NOT NULL,  -- UUID recommended
     label TEXT NOT NULL UNIQUE
 );
 

@@ -2,7 +2,7 @@ use super::TableName;
 use super::column_shape::{ColumnShape, Nullability};
 use super::junction_table::JunctionTable;
 use super::note_table::NoteTable;
-use super::raw_table::{RawColumn, RawTable};
+use super::raw_table::{RawColumn, RawTable, RawTables};
 use super::reference_column::ReferenceTarget;
 
 const NOTE_COLUMNS: &[ColumnShape] = &[
@@ -21,7 +21,7 @@ pub(super) struct ClassifiedTables {
 }
 
 impl ClassifiedTables {
-    pub(super) fn new(tables: Vec<RawTable>) -> Self {
+    pub(super) fn new(RawTables(tables): RawTables) -> Self {
         let (notes, choices, others) = {
             let (notes, rest): (Vec<_>, Vec<_>) = tables
                 .into_iter()
@@ -58,13 +58,13 @@ fn names(tables: &[RawTable]) -> impl Iterator<Item = TableName> {
 }
 
 fn matches_shape(table: &RawTable, columns: &[ColumnShape]) -> bool {
-    has_text_id_primary_key(table) && columns.iter().all(|c| has_column(table, c))
+    has_not_null_text_id_primary_key(table) && columns.iter().all(|c| has_column(table, c))
 }
 
-fn has_text_id_primary_key(table: &RawTable) -> bool {
+fn has_not_null_text_id_primary_key(table: &RawTable) -> bool {
     let mut keys = table.columns.iter().filter(|c| c.pk_position > 0);
     match (keys.next(), keys.next()) {
-        (Some(key), None) => key.name == "id" && is_text(key),
+        (Some(key), None) => key.name == "id" && is_text(key) && key.not_null,
         _ => false,
     }
 }
@@ -105,12 +105,12 @@ mod tests {
 
     #[test]
     fn classifies_note_and_choice_in_given_order() {
-        let classified = ClassifiedTables::new(vec![
+        let classified = ClassifiedTables::new(RawTables(vec![
             table("b_note", note_columns(), Vec::new()),
             table("z_choice", choice_columns(), Vec::new()),
             table("a_note", note_columns(), Vec::new()),
             table("c_choice", choice_columns(), Vec::new()),
-        ]);
+        ]));
         assert_eq!(note_names(&classified), ["b_note", "a_note"]);
         assert_eq!(choice_names(&classified), ["z_choice", "c_choice"]);
         assert!(classified.junctions.is_empty());
@@ -123,7 +123,7 @@ mod tests {
         for c in &mut columns {
             c.declared_type = c.declared_type.to_lowercase();
         }
-        let classified = ClassifiedTables::new(vec![table("n", columns, Vec::new())]);
+        let classified = ClassifiedTables::new(RawTables(vec![table("n", columns, Vec::new())]));
         assert_eq!(note_names(&classified), ["n"]);
     }
 
@@ -131,44 +131,58 @@ mod tests {
     fn table_matching_both_shapes_is_note_only() {
         let mut columns = note_columns();
         columns.push(column("label", "TEXT", true, 0));
-        let classified = ClassifiedTables::new(vec![table("both", columns, Vec::new())]);
+        let classified = ClassifiedTables::new(RawTables(vec![table("both", columns, Vec::new())]));
         assert_eq!(note_names(&classified), ["both"]);
         assert!(classified.choices.is_empty());
     }
 
     #[test]
     fn nullable_label_is_not_choice() {
-        let classified = ClassifiedTables::new(vec![table(
+        let classified = ClassifiedTables::new(RawTables(vec![table(
             "t",
             vec![
-                column("id", "TEXT", false, 1),
+                column("id", "TEXT", true, 1),
                 column("label", "TEXT", false, 0),
             ],
             Vec::new(),
-        )]);
+        )]));
+        assert!(classified.choices.is_empty());
+    }
+
+    #[test]
+    fn nullable_id_is_neither_note_nor_choice() {
+        let mut note = note_columns();
+        find_column(&mut note, "id").not_null = false;
+        let mut choice = choice_columns();
+        find_column(&mut choice, "id").not_null = false;
+        let classified = ClassifiedTables::new(RawTables(vec![
+            table("n", note, Vec::new()),
+            table("c", choice, Vec::new()),
+        ]));
+        assert!(classified.notes.is_empty());
         assert!(classified.choices.is_empty());
     }
 
     #[test]
     fn composite_or_non_text_primary_key_is_rejected() {
         let composite = vec![
-            column("id", "TEXT", false, 1),
+            column("id", "TEXT", true, 1),
             column("other", "TEXT", false, 2),
             column("label", "TEXT", true, 0),
         ];
         let integer = vec![
-            column("id", "INTEGER", false, 1),
+            column("id", "INTEGER", true, 1),
             column("label", "TEXT", true, 0),
         ];
         let wrong_name = vec![
-            column("key", "TEXT", false, 1),
+            column("key", "TEXT", true, 1),
             column("label", "TEXT", true, 0),
         ];
-        let classified = ClassifiedTables::new(vec![
+        let classified = ClassifiedTables::new(RawTables(vec![
             table("a", composite, Vec::new()),
             table("b", integer, Vec::new()),
             table("c", wrong_name, Vec::new()),
-        ]);
+        ]));
         assert!(classified.choices.is_empty());
     }
 
@@ -176,7 +190,7 @@ mod tests {
     fn column_names_are_case_sensitive() {
         let mut columns = choice_columns();
         find_column(&mut columns, "label").name = "Label".into();
-        let classified = ClassifiedTables::new(vec![table("t", columns, Vec::new())]);
+        let classified = ClassifiedTables::new(RawTables(vec![table("t", columns, Vec::new())]));
         assert!(classified.choices.is_empty());
     }
 
@@ -185,7 +199,8 @@ mod tests {
         for name in ["title", "body", "created_at", "updated_at"] {
             let mut columns = note_columns();
             columns.retain(|c| c.name != name);
-            let classified = ClassifiedTables::new(vec![table("t", columns, Vec::new())]);
+            let classified =
+                ClassifiedTables::new(RawTables(vec![table("t", columns, Vec::new())]));
             assert!(classified.notes.is_empty(), "missing {name}");
         }
     }
@@ -195,7 +210,8 @@ mod tests {
         for name in ["body", "created_at", "updated_at"] {
             let mut columns = note_columns();
             find_column(&mut columns, name).not_null = false;
-            let classified = ClassifiedTables::new(vec![table("t", columns, Vec::new())]);
+            let classified =
+                ClassifiedTables::new(RawTables(vec![table("t", columns, Vec::new())]));
             assert!(classified.notes.is_empty(), "nullable {name}");
         }
     }
@@ -205,44 +221,45 @@ mod tests {
         for ty in ["INTEGER", ""] {
             let mut columns = note_columns();
             find_column(&mut columns, "body").declared_type = ty.into();
-            let classified = ClassifiedTables::new(vec![table("t", columns, Vec::new())]);
+            let classified =
+                ClassifiedTables::new(RawTables(vec![table("t", columns, Vec::new())]));
             assert!(classified.notes.is_empty(), "body type {ty:?}");
         }
     }
 
     #[test]
     fn choice_requires_text_label() {
-        let classified = ClassifiedTables::new(vec![table(
+        let classified = ClassifiedTables::new(RawTables(vec![table(
             "t",
             vec![
-                column("id", "TEXT", false, 1),
+                column("id", "TEXT", true, 1),
                 column("label", "INTEGER", true, 0),
             ],
             Vec::new(),
-        )]);
+        )]));
         assert!(classified.choices.is_empty());
     }
 
     #[test]
     fn choice_requires_primary_key() {
-        let classified = ClassifiedTables::new(vec![table(
+        let classified = ClassifiedTables::new(RawTables(vec![table(
             "t",
             vec![
-                column("id", "TEXT", false, 0),
+                column("id", "TEXT", true, 0),
                 column("label", "TEXT", true, 0),
             ],
             Vec::new(),
-        )]);
+        )]));
         assert!(classified.choices.is_empty());
     }
 
     #[test]
     fn table_with_two_references_ends_up_in_junctions() {
-        let classified = ClassifiedTables::new(vec![
+        let classified = ClassifiedTables::new(RawTables(vec![
             note("task", &[], Vec::new()),
             choice("tag"),
             junction("task_tag", ("task", "task"), ("tag", "tag")),
-        ]);
+        ]));
         assert_eq!(classified.junctions.len(), 1);
         assert_eq!(note_names(&classified), ["task"]);
         assert_eq!(choice_names(&classified), ["tag"]);
@@ -250,10 +267,10 @@ mod tests {
 
     #[test]
     fn unrelated_table_ends_up_nowhere() {
-        let classified = ClassifiedTables::new(vec![
+        let classified = ClassifiedTables::new(RawTables(vec![
             note("task", &[], Vec::new()),
             other_table("memo", &["a", "b"], Vec::new()),
-        ]);
+        ]));
         assert_eq!(note_names(&classified), ["task"]);
         assert!(classified.choices.is_empty());
         assert!(classified.junctions.is_empty());

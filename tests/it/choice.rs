@@ -92,7 +92,7 @@ fn created_choice_gets_column_default() {
     apply(
         &path,
         &["CREATE TABLE mood (
-            id TEXT PRIMARY KEY,
+            id TEXT PRIMARY KEY NOT NULL,
             label TEXT NOT NULL,
             color TEXT DEFAULT 'gray'
         )"],
@@ -209,8 +209,8 @@ fn restricted_reference_blocks_delete() {
     apply(
         &path,
         &[
-            "CREATE TABLE kind (id TEXT PRIMARY KEY, label TEXT NOT NULL);
-             CREATE TABLE item (id TEXT PRIMARY KEY, kind TEXT REFERENCES kind(id) ON DELETE RESTRICT);
+            "CREATE TABLE kind (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+             CREATE TABLE item (id TEXT PRIMARY KEY NOT NULL, kind TEXT REFERENCES kind(id) ON DELETE RESTRICT);
              INSERT INTO kind VALUES ('k', 'K');
              INSERT INTO item VALUES ('i', 'k');",
         ],
@@ -226,7 +226,7 @@ fn table_name_with_quote_space_and_keyword_works() {
     let path = db_path("weird");
     apply(
         &path,
-        &["CREATE TABLE \"we\"\"ird order\" (id TEXT PRIMARY KEY, label TEXT NOT NULL)"],
+        &["CREATE TABLE \"we\"\"ird order\" (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL)"],
     );
     let db = Database::open(&path).unwrap();
     let table = "we\"ird order";
@@ -243,8 +243,10 @@ fn choices_are_ordered_by_label_then_id() {
     let path = db_path("order");
     apply(
         &path,
-        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
-           INSERT INTO c VALUES ('b', 'X'), ('c', 'A'), ('a', 'X');"],
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+           INSERT INTO c VALUES ('b', 'X'), ('c', 'A'), ('a', 'X');",
+        ],
     );
     let db = Database::open(&path).unwrap();
     let ids: Vec<String> = db
@@ -276,7 +278,7 @@ fn column_conflict_clause_still_reports_a_unique_violation() {
         apply(
             &path,
             &[&format!(
-                "CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL UNIQUE ON CONFLICT {clause});
+                "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL UNIQUE ON CONFLICT {clause});
                  INSERT INTO c VALUES ('a', 'A'), ('b', 'B');"
             )],
         );
@@ -299,10 +301,12 @@ fn ignore_inside_a_trigger_becomes_an_error() {
     let path = db_path("trigger_ignore");
     apply(
         &path,
-        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
            CREATE TABLE log (k TEXT PRIMARY KEY);
            CREATE TRIGGER c_log AFTER INSERT ON c BEGIN INSERT OR IGNORE INTO log VALUES ('x'); END;
-           INSERT INTO c VALUES ('a', 'A');"],
+           INSERT INTO c VALUES ('a', 'A');",
+        ],
     );
     let db = Database::open(&path).unwrap();
     let Err(CreateChoiceError::Sqlite(e)) = db.create_choice("c", "B") else {
@@ -321,7 +325,7 @@ fn failing_trigger_leaves_no_partial_write() {
     apply(
         &path,
         &[
-            "CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
              INSERT INTO c VALUES ('a', 'A');",
             &trigger("INSERT"),
             &trigger("UPDATE"),
@@ -341,7 +345,7 @@ fn create_and_rename_return_the_stored_label() {
     let path = db_path("trimmed");
     apply(
         &path,
-        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+        &["CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
            CREATE TRIGGER c_ins AFTER INSERT ON c
              BEGIN UPDATE c SET label = trim(new.label) WHERE id = new.id; END;
            CREATE TRIGGER c_upd AFTER UPDATE OF label ON c
@@ -361,7 +365,7 @@ fn rename_returns_the_stored_id() {
     apply(
         &path,
         &[
-            "CREATE TABLE c (id TEXT PRIMARY KEY COLLATE NOCASE, label TEXT NOT NULL);
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE, label TEXT NOT NULL);
            INSERT INTO c VALUES ('abc', 'A');",
         ],
     );
@@ -375,9 +379,11 @@ fn create_that_stores_nothing_is_not_stored() {
     let path = db_path("ignored_insert");
     apply(
         &path,
-        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
            CREATE TRIGGER c_skip BEFORE INSERT ON c WHEN new.label = ''
-             BEGIN SELECT RAISE(IGNORE); END;"],
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ],
     );
     let db = Database::open(&path).unwrap();
     assert_eq!(
@@ -392,10 +398,12 @@ fn rename_that_changes_nothing_visible_is_not_stored() {
     let path = db_path("ignored_update");
     apply(
         &path,
-        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
            INSERT INTO c VALUES ('a', 'A');
            CREATE TRIGGER c_del AFTER UPDATE OF label ON c
-             BEGIN DELETE FROM c WHERE id = new.id; END;"],
+             BEGIN DELETE FROM c WHERE id = new.id; END;",
+        ],
     );
     let db = Database::open(&path).unwrap();
     assert_eq!(
@@ -410,8 +418,10 @@ fn choices_reports_a_row_with_a_non_text_label() {
     let path = db_path("blob_label");
     apply(
         &path,
-        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
-           INSERT INTO c VALUES ('a', 'A'), ('b', x'00ff');"],
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+           INSERT INTO c VALUES ('a', 'A'), ('b', x'00ff');",
+        ],
     );
     let db = Database::open(&path).unwrap();
     assert_eq!(
@@ -421,12 +431,14 @@ fn choices_reports_a_row_with_a_non_text_label() {
 }
 
 #[test]
-fn choices_reports_a_row_with_a_null_id() {
-    let path = db_path("null_id");
+fn choices_reports_a_row_with_a_non_text_id() {
+    let path = db_path("blob_id");
     apply(
         &path,
-        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL);
-           INSERT INTO c VALUES (NULL, 'A');"],
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+           INSERT INTO c VALUES (x'00ff', 'A');",
+        ],
     );
     let db = Database::open(&path).unwrap();
     assert_eq!(
@@ -436,13 +448,27 @@ fn choices_reports_a_row_with_a_null_id() {
 }
 
 #[test]
+fn table_with_a_nullable_id_is_not_a_choice_table() {
+    let path = db_path("nullable_id");
+    apply(
+        &path,
+        &["CREATE TABLE c (id TEXT PRIMARY KEY, label TEXT NOT NULL)"],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.choices("c").unwrap_err(),
+        GetChoicesError::NotChoiceTable("c".into())
+    );
+}
+
+#[test]
 fn referenced_choice_without_on_delete_is_still_referenced() {
     let path = db_path("no_action");
     apply(
         &path,
         &[
-            "CREATE TABLE kind (id TEXT PRIMARY KEY, label TEXT NOT NULL);
-             CREATE TABLE item (id TEXT PRIMARY KEY, kind TEXT REFERENCES kind(id));
+            "CREATE TABLE kind (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+             CREATE TABLE item (id TEXT PRIMARY KEY NOT NULL, kind TEXT REFERENCES kind(id));
              INSERT INTO kind VALUES ('k', 'K');
              INSERT INTO item VALUES ('i', 'k');",
         ],

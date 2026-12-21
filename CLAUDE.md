@@ -53,7 +53,7 @@ notesql は、[note.sql](https://github.com/kapiyva/note.sql) の規約に従う
 - 囲んでいる関数の文脈がなくても意味が通る処理は、クロージャにせず関数にする
 - 関数の置き方は次のように分ける
   - その型の値についての問い合わせや変換は、メソッドにする(例: `ReferenceTarget::to_property_kind`)
-  - その型の値を作る処理は、関連関数にする(例: `NoteTable::from_raw`、`RawTable::read_all`)
+  - その型の値を作る処理は、関連関数にする(例: `NoteTable::from_raw`、`Catalog::parse`)
   - どちらでもない補助は、使うファイルの中のただの関数にする(例: `without_ambiguous_names`)。渡された一覧から選ぶだけの関数(例: `find_reference_target`)や、読んだままの型(`RawTable` など)を規約に照らして解釈する関数(例: `matches_shape`)も、ここに入る
 
 ### import の順序

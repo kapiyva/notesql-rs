@@ -42,6 +42,7 @@ impl JunctionTable {
 #[cfg(test)]
 mod tests {
     use super::super::classified_tables::ClassifiedTables;
+    use super::super::raw_table::RawTables;
     use super::super::raw_table::test_support::{
         choice, foreign_key, junction, note, other_table, summary,
     };
@@ -49,7 +50,7 @@ mod tests {
 
     fn properties_of_task(tables: Vec<RawTable>) -> Vec<String> {
         let task = TableName::new("task");
-        let properties: Vec<PropertySchema> = ClassifiedTables::new(tables)
+        let properties: Vec<PropertySchema> = ClassifiedTables::new(RawTables(tables))
             .junctions
             .iter()
             .flat_map(|j| j.properties_of(&task))
@@ -58,7 +59,7 @@ mod tests {
     }
 
     fn junction_count(tables: Vec<RawTable>) -> usize {
-        ClassifiedTables::new(tables).junctions.len()
+        ClassifiedTables::new(RawTables(tables)).junctions.len()
     }
 
     #[test]
@@ -73,11 +74,11 @@ mod tests {
 
     #[test]
     fn junction_between_two_notes_gives_property_on_each_side() {
-        let tables = ClassifiedTables::new(vec![
+        let tables = ClassifiedTables::new(RawTables(vec![
             note("project", &[], Vec::new()),
             note("task", &[], Vec::new()),
             junction("task_project", ("task", "task"), ("project", "project")),
-        ]);
+        ]));
         let junctions = tables.junctions;
         let on = |name: &str| -> Vec<PropertySchema> {
             junctions[0].properties_of(&TableName::new(name))

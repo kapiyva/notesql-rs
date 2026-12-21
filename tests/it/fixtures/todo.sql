@@ -3,12 +3,12 @@
 
 -- Single-value property (Convention 2): each task references one status.
 CREATE TABLE IF NOT EXISTS todo_status (
-    id    TEXT PRIMARY KEY,
+    id    TEXT PRIMARY KEY NOT NULL,
     label TEXT NOT NULL UNIQUE
 );
 
 CREATE TABLE IF NOT EXISTS todo_task (
-    id           TEXT PRIMARY KEY,
+    id           TEXT PRIMARY KEY NOT NULL,
     title        TEXT,
     body         TEXT NOT NULL,
     created_at   TEXT NOT NULL,
@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS todo_task (
 
 -- Multi-value property (Convention 2): tasks and tags, many-to-many.
 CREATE TABLE IF NOT EXISTS todo_tag (
-    id    TEXT PRIMARY KEY,     -- UUID recommended
+    id    TEXT PRIMARY KEY NOT NULL,  -- UUID recommended
     label TEXT NOT NULL UNIQUE
 );
 
