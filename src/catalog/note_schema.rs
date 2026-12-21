@@ -42,12 +42,12 @@ fn without_ambiguous_names(properties: Vec<PropertySchema>) -> Vec<PropertySchem
 #[cfg(test)]
 mod tests {
     use super::super::classified_tables::ClassifiedTables;
-    use super::super::raw_table::RawTable;
     use super::super::raw_table::test_support::{choice, foreign_key, junction, note, summary};
+    use super::super::raw_table::{RawTable, RawTables};
     use super::*;
 
     fn build(tables: Vec<RawTable>) -> Vec<NoteSchema> {
-        let tables = ClassifiedTables::new(tables);
+        let tables = ClassifiedTables::new(RawTables(tables));
         tables
             .notes
             .into_iter()

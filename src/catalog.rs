@@ -31,7 +31,7 @@ impl Catalog {
             notes,
             choices,
             junctions,
-        } = ClassifiedTables::new(tables.0);
+        } = ClassifiedTables::new(tables);
         Self {
             note_schemas: notes
                 .into_iter()
