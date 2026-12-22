@@ -5,6 +5,7 @@ pub mod scalar;
 
 mod database;
 mod error;
+mod sql_util;
 
 pub use database::{
     CreateChoiceError, Database, DeleteChoiceError, GetCatalogError, GetChoicesError, OpenError,
