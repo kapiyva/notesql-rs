@@ -12,7 +12,7 @@ mod value_type;
 
 pub use note_schema::NoteSchema;
 pub use property_name::PropertyName;
-pub use property_schema::{Cardinality, PropertyKind, PropertySchema};
+pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
 pub(crate) use raw_table::RawTables;
 pub use table_name::TableName;
 pub use value_type::ValueType;

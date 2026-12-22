@@ -68,8 +68,8 @@ mod tests {
             summary(result[0].properties()),
             [
                 "own: Text",
-                "first: choice a Multiple",
-                "second: choice b Multiple"
+                "first: choice a Multiple(task_a.task)",
+                "second: choice b Multiple(task_b.task)"
             ]
         );
     }
@@ -83,11 +83,11 @@ mod tests {
         ]);
         assert_eq!(
             summary(result[0].properties()),
-            ["task: relation task Multiple"]
+            ["task: relation task Multiple(task_project.project)"]
         );
         assert_eq!(
             summary(result[1].properties()),
-            ["project: relation project Multiple"]
+            ["project: relation project Multiple(task_project.task)"]
         );
     }
 
@@ -127,8 +127,8 @@ mod tests {
         assert_eq!(
             summary(result[1].properties()),
             [
-                "main: relation project Multiple",
-                "sub: relation project Multiple"
+                "main: relation project Multiple(task_main.task)",
+                "sub: relation project Multiple(task_sub.task)"
             ]
         );
     }

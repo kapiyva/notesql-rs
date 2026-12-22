@@ -1,13 +1,15 @@
 use super::raw_table::{RawColumn, RawTable};
 use super::reference_column::{ReferenceColumn, ReferenceTarget, find_reference_target};
-use super::{Cardinality, PropertySchema, TableName};
+use super::{Cardinality, OwnerColumn, PropertySchema, TableName};
 
 pub(super) struct JunctionTable {
+    name: TableName,
     columns: [ReferenceColumn; 2],
 }
 
 impl JunctionTable {
     pub(super) fn from_raw(table: RawTable, targets: &[ReferenceTarget]) -> Option<Self> {
+        let name = table.name;
         let columns: [ReferenceColumn; 2] = {
             let to_reference_column = |column: RawColumn| {
                 let target = find_reference_target(&column, targets)?;
@@ -26,15 +28,19 @@ impl JunctionTable {
         columns
             .iter()
             .any(|c| c.references_any_note())
-            .then_some(Self { columns })
+            .then_some(Self { name, columns })
     }
 
     pub(super) fn properties_of(&self, note: &TableName) -> Vec<PropertySchema> {
         let [first, second] = &self.columns;
+        let to_property_schema = |(own_side, other_side): (&ReferenceColumn, &ReferenceColumn)| {
+            let owner = OwnerColumn::new(self.name.clone(), own_side.name.clone());
+            other_side.to_property_schema(Cardinality::Multiple(owner))
+        };
         [(first, second), (second, first)]
             .into_iter()
             .filter(|(own_side, _)| own_side.references(note))
-            .map(|(_, other_side)| other_side.to_property_schema(Cardinality::Multiple))
+            .map(to_property_schema)
             .collect()
     }
 }
@@ -69,7 +75,10 @@ mod tests {
             choice("tag"),
             junction("task_tag", ("task", "task"), ("tag", "tag")),
         ];
-        assert_eq!(properties_of_task(tables), ["tag: choice tag Multiple"]);
+        assert_eq!(
+            properties_of_task(tables),
+            ["tag: choice tag Multiple(task_tag.task)"]
+        );
     }
 
     #[test]
@@ -83,8 +92,14 @@ mod tests {
         let on = |name: &str| -> Vec<PropertySchema> {
             junctions[0].properties_of(&TableName::new(name))
         };
-        assert_eq!(summary(&on("task")), ["project: relation project Multiple"]);
-        assert_eq!(summary(&on("project")), ["task: relation task Multiple"]);
+        assert_eq!(
+            summary(&on("task")),
+            ["project: relation project Multiple(task_project.task)"]
+        );
+        assert_eq!(
+            summary(&on("project")),
+            ["task: relation task Multiple(task_project.project)"]
+        );
     }
 
     #[test]
@@ -96,8 +111,8 @@ mod tests {
         assert_eq!(
             properties_of_task(tables),
             [
-                "related: relation task Multiple",
-                "task: relation task Multiple"
+                "related: relation task Multiple(task_link.task)",
+                "task: relation task Multiple(task_link.related)"
             ]
         );
     }
@@ -176,7 +191,10 @@ mod tests {
             ],
         );
         let tables = vec![note("task", &[], Vec::new()), choice("tag"), t];
-        assert_eq!(properties_of_task(tables), ["tag: choice tag Multiple"]);
+        assert_eq!(
+            properties_of_task(tables),
+            ["tag: choice tag Multiple(task_tag.task)"]
+        );
     }
 
     #[test]

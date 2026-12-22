@@ -162,7 +162,7 @@ fn find_foreign_key_target(column: &str, rows: &[ForeignKeyRow]) -> Option<RawFo
 #[cfg(test)]
 pub(in crate::catalog) mod test_support {
     use super::{ForeignKeyRow, RawColumn, RawForeignKeyTarget, RawTable, find_foreign_key_target};
-    use crate::catalog::{PropertyKind, PropertySchema, TableName};
+    use crate::catalog::{Cardinality, PropertyKind, PropertySchema, TableName};
 
     pub(in crate::catalog) fn column(
         name: &str,
@@ -268,13 +268,23 @@ pub(in crate::catalog) mod test_support {
         properties
             .iter()
             .map(|p| {
+                let describe = |cardinality: &Cardinality| match cardinality {
+                    Cardinality::Single => "Single".to_owned(),
+                    Cardinality::Multiple(owner_column) => {
+                        format!(
+                            "Multiple({}.{})",
+                            owner_column.junction_table(),
+                            owner_column.name()
+                        )
+                    }
+                };
                 let kind = match p.kind() {
                     PropertyKind::Value(v) => format!("{v:?}"),
                     PropertyKind::Choice { table, cardinality } => {
-                        format!("choice {table} {cardinality:?}")
+                        format!("choice {table} {}", describe(cardinality))
                     }
                     PropertyKind::Relation { table, cardinality } => {
-                        format!("relation {table} {cardinality:?}")
+                        format!("relation {table} {}", describe(cardinality))
                     }
                 };
                 format!("{}: {kind}", p.name())

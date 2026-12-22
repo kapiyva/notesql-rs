@@ -33,8 +33,91 @@ pub enum PropertyKind {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl PropertyKind {
+    pub(crate) fn owner_column(&self) -> Option<&OwnerColumn> {
+        match self {
+            Self::Choice {
+                cardinality: Cardinality::Multiple(owner),
+                ..
+            }
+            | Self::Relation {
+                cardinality: Cardinality::Multiple(owner),
+                ..
+            } => Some(owner),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cardinality {
     Single,
-    Multiple,
+    Multiple(OwnerColumn),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerColumn {
+    junction_table: TableName,
+    name: String,
+}
+
+impl OwnerColumn {
+    pub(crate) fn new(junction_table: TableName, name: String) -> Self {
+        Self {
+            junction_table,
+            name,
+        }
+    }
+
+    pub fn junction_table(&self) -> &TableName {
+        &self.junction_table
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner() -> OwnerColumn {
+        OwnerColumn::new(TableName::new("task_tag"), "task".to_owned())
+    }
+
+    #[test]
+    fn multiple_choice_and_relation_have_an_owner_column() {
+        let multiple = || Cardinality::Multiple(owner());
+        let table = || TableName::new("tag");
+        let choice = PropertyKind::Choice {
+            table: table(),
+            cardinality: multiple(),
+        };
+        let relation = PropertyKind::Relation {
+            table: table(),
+            cardinality: multiple(),
+        };
+        assert_eq!(choice.owner_column(), Some(&owner()));
+        assert_eq!(relation.owner_column(), Some(&owner()));
+    }
+
+    #[test]
+    fn single_choice_relation_and_value_have_no_owner_column() {
+        let table = || TableName::new("tag");
+        let single = [
+            PropertyKind::Choice {
+                table: table(),
+                cardinality: Cardinality::Single,
+            },
+            PropertyKind::Relation {
+                table: table(),
+                cardinality: Cardinality::Single,
+            },
+            PropertyKind::Value(ValueType::Text),
+        ];
+        for kind in single {
+            assert_eq!(kind.owner_column(), None);
+        }
+    }
 }

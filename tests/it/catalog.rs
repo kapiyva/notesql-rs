@@ -281,20 +281,36 @@ fn value(name: &str, value_type: ValueType) -> NameAndKind {
     (name.to_string(), PropertyKind::Value(value_type))
 }
 
-fn choice(name: &str, table: &str, cardinality: Cardinality) -> NameAndKind {
+fn single_choice(name: &str, table: &str) -> NameAndKind {
     let table = TableName::new(table);
+    let cardinality = Cardinality::Single;
     (
         name.to_string(),
         PropertyKind::Choice { table, cardinality },
     )
 }
 
-fn relation(name: &str, table: &str, cardinality: Cardinality) -> NameAndKind {
+fn single_relation(name: &str, table: &str) -> NameAndKind {
     let table = TableName::new(table);
+    let cardinality = Cardinality::Single;
     (
         name.to_string(),
         PropertyKind::Relation { table, cardinality },
     )
+}
+
+fn is_multiple_choice(kind: &PropertyKind, target: &str, via: &str, owner: &str) -> bool {
+    matches!(kind, PropertyKind::Choice { table, cardinality: Cardinality::Multiple(owner_column) }
+        if table.as_str() == target
+            && owner_column.junction_table().as_str() == via
+            && owner_column.name() == owner)
+}
+
+fn is_multiple_relation(kind: &PropertyKind, target: &str, via: &str, owner: &str) -> bool {
+    matches!(kind, PropertyKind::Relation { table, cardinality: Cardinality::Multiple(owner_column) }
+        if table.as_str() == target
+            && owner_column.junction_table().as_str() == via
+            && owner_column.name() == owner)
 }
 
 fn properties_of(db: &Database, table: &str) -> Vec<NameAndKind> {
@@ -311,6 +327,10 @@ fn properties_of(db: &Database, table: &str) -> Vec<NameAndKind> {
         .collect()
 }
 
+fn property_names(properties: &[NameAndKind]) -> Vec<&str> {
+    properties.iter().map(|(name, _)| name.as_str()).collect()
+}
+
 #[test]
 fn basic_format_has_no_properties() {
     let path = db_path("basic_props");
@@ -324,14 +344,23 @@ fn todo_format_properties() {
     let path = db_path("todo_props");
     apply(&path, &[TODO]);
     let db = Database::open(&path).unwrap();
+    let properties = properties_of(&db, "todo_task");
     assert_eq!(
-        properties_of(&db, "todo_task"),
+        property_names(&properties),
+        ["status", "due_at", "completed_at", "tag"]
+    );
+    assert_eq!(
+        properties[..3],
         [
-            choice("status", "todo_status", Cardinality::Single),
+            single_choice("status", "todo_status"),
             value("due_at", ValueType::Timestamp),
             value("completed_at", ValueType::Timestamp),
-            choice("tag", "todo_tag", Cardinality::Multiple),
         ]
+    );
+    let kind = &properties[3].1;
+    assert!(
+        is_multiple_choice(kind, "todo_tag", "todo_task_tag", "task"),
+        "{kind:?}"
     );
 }
 
@@ -340,13 +369,19 @@ fn diary_format_properties() {
     let path = db_path("diary_props");
     apply(&path, &[DIARY]);
     let db = Database::open(&path).unwrap();
+    let properties = properties_of(&db, "diary_entry");
+    assert_eq!(property_names(&properties), ["entry_date", "mood", "tag"]);
     assert_eq!(
-        properties_of(&db, "diary_entry"),
+        properties[..2],
         [
             value("entry_date", ValueType::Date),
             value("mood", ValueType::Text),
-            choice("tag", "diary_tag", Cardinality::Multiple),
         ]
+    );
+    let kind = &properties[2].1;
+    assert!(
+        is_multiple_choice(kind, "diary_tag", "diary_entry_tag", "entry"),
+        "{kind:?}"
     );
 }
 
@@ -384,24 +419,49 @@ fn properties_with_relations_self_links_and_unusual_foreign_keys() {
         ],
     );
     let db = Database::open(&path).unwrap();
+    let properties = properties_of(&db, "task");
     assert_eq!(
-        properties_of(&db, "task"),
+        property_names(&properties),
         [
-            value("score", ValueType::Number),
-            choice("kind", "Kind", Cardinality::Single),
-            value("kind_label", ValueType::Text),
-            value("twice", ValueType::Text),
-            relation("owner", "project", Cardinality::Single),
-            value("ref_a", ValueType::Text),
-            value("ref_b", ValueType::Text),
-            relation("related", "task", Cardinality::Multiple),
-            relation("task", "task", Cardinality::Multiple),
-            relation("project", "project", Cardinality::Multiple),
+            "score",
+            "kind",
+            "kind_label",
+            "twice",
+            "owner",
+            "ref_a",
+            "ref_b",
+            "related",
+            "task",
+            "project"
         ]
     );
     assert_eq!(
-        properties_of(&db, "project"),
-        [relation("task", "task", Cardinality::Multiple)]
+        properties[..7],
+        [
+            value("score", ValueType::Number),
+            single_choice("kind", "Kind"),
+            value("kind_label", ValueType::Text),
+            value("twice", ValueType::Text),
+            single_relation("owner", "project"),
+            value("ref_a", ValueType::Text),
+            value("ref_b", ValueType::Text),
+        ]
+    );
+    let expected = [
+        (7, "task", "task_link", "task"),
+        (8, "task", "task_link", "related"),
+        (9, "project", "task_project", "task"),
+    ];
+    for (index, target, via, owner) in expected {
+        let kind = &properties[index].1;
+        assert!(is_multiple_relation(kind, target, via, owner), "{kind:?}");
+    }
+    let on_project = properties_of(&db, "project");
+    assert_eq!(property_names(&on_project), ["task"]);
+    let kind = &on_project[0].1;
+    assert!(
+        is_multiple_relation(kind, "task", "task_project", "project"),
+        "{kind:?}"
     );
 }
 
@@ -432,13 +492,13 @@ fn tables_and_junction_properties_are_in_name_order() {
         names(&db),
         (strs(&["note_a", "note_b"]), strs(&["tag_a", "tag_b"]))
     );
-    assert_eq!(
-        properties_of(&db, "note_a"),
-        [
-            choice("first", "tag_a", Cardinality::Multiple),
-            choice("second", "tag_b", Cardinality::Multiple),
-        ]
-    );
+    let properties = properties_of(&db, "note_a");
+    assert_eq!(property_names(&properties), ["first", "second"]);
+    let expected = [(0, "tag_a", "link_a"), (1, "tag_b", "link_b")];
+    for (index, target, via) in expected {
+        let kind = &properties[index].1;
+        assert!(is_multiple_choice(kind, target, via, "note"), "{kind:?}");
+    }
 }
 
 #[test]
@@ -463,7 +523,7 @@ fn foreign_key_does_not_affect_same_named_column_of_another_table() {
     let db = Database::open(&path).unwrap();
     assert_eq!(
         properties_of(&db, "linked"),
-        [choice("status", "state", Cardinality::Single)]
+        [single_choice("status", "state")]
     );
     assert_eq!(
         properties_of(&db, "plain"),

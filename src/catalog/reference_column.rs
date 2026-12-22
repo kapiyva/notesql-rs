@@ -69,6 +69,7 @@ mod tests {
     use super::super::raw_table::RawTable;
     use super::super::raw_table::test_support::{choice, foreign_key, note};
     use super::*;
+    use crate::catalog::OwnerColumn;
 
     fn note_target(name: &str) -> ReferenceTarget {
         ReferenceTarget::Note(TableName::new(name))
@@ -179,15 +180,16 @@ mod tests {
 
     #[test]
     fn to_property_schema_keeps_name_and_target_with_given_cardinality() {
-        let property =
-            reference("tag", choice_target("tag")).to_property_schema(Cardinality::Multiple);
+        let owner_column = OwnerColumn::new(TableName::new("task_tag"), "task".to_owned());
+        let property = reference("tag", choice_target("tag"))
+            .to_property_schema(Cardinality::Multiple(owner_column.clone()));
         assert_eq!(
             property,
             PropertySchema::new(
                 PropertyName::new("tag"),
                 PropertyKind::Choice {
                     table: TableName::new("tag"),
-                    cardinality: Cardinality::Multiple,
+                    cardinality: Cardinality::Multiple(owner_column),
                 }
             )
         );
