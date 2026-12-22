@@ -153,7 +153,7 @@ fn notes_sql(table: &TableName, properties: &[PropertySchema], id: Option<&NoteI
         None => "",
     };
     let table = quote_identifier(table.as_str());
-    format!("SELECT {selected} FROM {table}{filter} ORDER BY \"created_at\", \"id\"")
+    format!("SELECT {selected} FROM {table}{filter} ORDER BY \"updated_at\" DESC, \"id\"")
 }
 
 struct NoteRow {
