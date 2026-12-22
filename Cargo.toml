@@ -8,7 +8,7 @@ rusqlite = "0.43.0"
 thiserror = "2"
 
 [dev-dependencies]
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "trace"] }
 
 [features]
 bundled = ["rusqlite/bundled"]
