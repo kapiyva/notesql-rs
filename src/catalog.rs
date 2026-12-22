@@ -49,6 +49,12 @@ impl Catalog {
         &self.choice_tables
     }
 
+    pub(crate) fn find_note_schema(&self, name: &str) -> Option<&NoteSchema> {
+        self.note_schemas
+            .iter()
+            .find(|schema| schema.table().as_str().eq_ignore_ascii_case(name))
+    }
+
     pub(crate) fn find_choice_table(&self, name: &str) -> Option<&TableName> {
         self.choice_tables
             .iter()
@@ -74,6 +80,23 @@ mod tests {
             read("CREATE TABLE Todo_Tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL)");
         let found = catalog.find_choice_table("TODO_tag");
         assert_eq!(found.map(TableName::as_str), Some("Todo_Tag"));
+    }
+
+    #[test]
+    fn find_note_schema_ignores_ascii_case_and_returns_catalog_spelling() {
+        let catalog = read(
+            "CREATE TABLE Todo_Task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        );
+        let found = catalog.find_note_schema("TODO_task");
+        assert_eq!(found.map(|s| s.table().as_str()), Some("Todo_Task"));
+    }
+
+    #[test]
+    fn find_note_schema_skips_choice_and_unknown_tables() {
+        let catalog = read("CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL)");
+        assert_eq!(catalog.find_note_schema("c"), None);
+        assert_eq!(catalog.find_note_schema("missing"), None);
     }
 
     #[test]
