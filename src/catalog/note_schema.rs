@@ -34,7 +34,13 @@ impl NoteSchema {
 fn without_ambiguous_names(properties: Vec<PropertySchema>) -> Vec<PropertySchema> {
     properties
         .iter()
-        .filter(|p| properties.iter().filter(|q| q.name() == p.name()).count() == 1)
+        .filter(|p| {
+            properties
+                .iter()
+                .filter(|q| q.name().as_str().eq_ignore_ascii_case(p.name().as_str()))
+                .count()
+                == 1
+        })
         .cloned()
         .collect()
 }
@@ -103,6 +109,29 @@ mod tests {
             junction("task_tag", ("task", "task"), ("tag", "tag")),
         ]);
         assert_eq!(summary(result[0].properties()), ["keep: Text"]);
+    }
+
+    #[test]
+    fn names_that_differ_only_in_ascii_case_are_both_dropped() {
+        let result = build(vec![
+            note("task", &["Tag", "keep"], Vec::new()),
+            choice("tag"),
+            junction("task_tag", ("task", "task"), ("tag", "tag")),
+        ]);
+        assert_eq!(summary(result[0].properties()), ["keep: Text"]);
+    }
+
+    #[test]
+    fn names_that_differ_in_non_ascii_case_are_kept() {
+        let result = build(vec![
+            note("task", &["É"], Vec::new()),
+            choice("é"),
+            junction("task_e", ("task", "task"), ("é", "é")),
+        ]);
+        assert_eq!(
+            summary(result[0].properties()),
+            ["É: Text", "é: choice é Multiple(task_e.task)"]
+        );
     }
 
     #[test]
