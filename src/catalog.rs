@@ -7,15 +7,15 @@ mod property_name;
 mod property_schema;
 mod raw_table;
 mod reference_column;
+mod scalar_type;
 mod table_name;
-mod value_type;
 
 pub use note_schema::NoteSchema;
 pub use property_name::PropertyName;
 pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
 pub(crate) use raw_table::RawTables;
+pub use scalar_type::ScalarType;
 pub use table_name::TableName;
-pub use value_type::ValueType;
 
 use self::classified_tables::ClassifiedTables;
 

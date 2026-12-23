@@ -279,7 +279,7 @@ pub(in crate::catalog) mod test_support {
                     }
                 };
                 let kind = match p.kind() {
-                    PropertyKind::Value(v) => format!("{v:?}"),
+                    PropertyKind::Scalar(v) => format!("{v:?}"),
                     PropertyKind::Choice { table, cardinality } => {
                         format!("choice {table} {}", describe(cardinality))
                     }

@@ -1,7 +1,7 @@
 use super::classified_tables::is_required_note_column;
 use super::raw_table::{RawColumn, RawTable};
 use super::reference_column::{ReferenceTarget, find_reference_target};
-use super::{Cardinality, PropertyKind, PropertyName, PropertySchema, TableName, ValueType};
+use super::{Cardinality, PropertyKind, PropertyName, PropertySchema, ScalarType, TableName};
 
 pub(super) struct NoteTable {
     pub(super) name: TableName,
@@ -14,7 +14,7 @@ impl NoteTable {
             let to_property_schema = |column: RawColumn| {
                 let kind = match find_reference_target(&column, targets) {
                     Some(target) => target.to_property_kind(Cardinality::Single),
-                    None => PropertyKind::Value(ValueType::infer(&column)),
+                    None => PropertyKind::Scalar(ScalarType::infer(&column)),
                 };
                 PropertySchema::new(PropertyName::new(column.name), kind)
             };

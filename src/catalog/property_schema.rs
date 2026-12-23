@@ -1,4 +1,4 @@
-use super::{PropertyName, TableName, ValueType};
+use super::{PropertyName, ScalarType, TableName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertySchema {
@@ -22,7 +22,7 @@ impl PropertySchema {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertyKind {
-    Value(ValueType),
+    Scalar(ScalarType),
     Choice {
         table: TableName,
         cardinality: Cardinality,
@@ -114,7 +114,7 @@ mod tests {
                 table: table(),
                 cardinality: Cardinality::Single,
             },
-            PropertyKind::Value(ValueType::Text),
+            PropertyKind::Scalar(ScalarType::Text),
         ];
         for kind in single {
             assert_eq!(kind.owner_column(), None);

@@ -1,7 +1,7 @@
 use rusqlite::types::Value as SqlValue;
 
 use super::NoteId;
-use crate::catalog::{Cardinality, PropertyKind, PropertyName, ValueType};
+use crate::catalog::{Cardinality, PropertyKind, PropertyName, ScalarType};
 use crate::choice::ChoiceId;
 use crate::scalar::{Date, FormattedText, Number, Timestamp};
 
@@ -41,8 +41,8 @@ impl PropertyValue {
         junction_ids: impl FnOnce() -> Vec<String>,
     ) -> Self {
         match kind {
-            PropertyKind::Value(value_type) => {
-                Self::Scalar(Scalar::from_stored(*value_type, column()))
+            PropertyKind::Scalar(scalar_type) => {
+                Self::Scalar(Scalar::from_stored(*scalar_type, column()))
             }
             PropertyKind::Choice {
                 cardinality: Cardinality::Single,
@@ -74,10 +74,10 @@ pub enum Scalar {
 }
 
 impl Scalar {
-    fn from_stored(value_type: ValueType, stored: SqlValue) -> Option<Self> {
-        match value_type {
-            ValueType::Timestamp => formatted_text(stored, Timestamp::new).map(Self::Timestamp),
-            ValueType::Date => formatted_text(stored, Date::new).map(Self::Date),
+    fn from_stored(scalar_type: ScalarType, stored: SqlValue) -> Option<Self> {
+        match scalar_type {
+            ScalarType::Timestamp => formatted_text(stored, Timestamp::new).map(Self::Timestamp),
+            ScalarType::Date => formatted_text(stored, Date::new).map(Self::Date),
             _ => Self::from_storage_class(stored),
         }
     }
@@ -137,8 +137,8 @@ mod tests {
         }
     }
 
-    fn column(value_type: ValueType, stored: SqlValue) -> Option<Scalar> {
-        let kind = PropertyKind::Value(value_type);
+    fn column(scalar_type: ScalarType, stored: SqlValue) -> Option<Scalar> {
+        let kind = PropertyKind::Scalar(scalar_type);
         match PropertyValue::parse(&kind, || stored, || unreachable!()) {
             PropertyValue::Scalar(scalar) => scalar,
             other => panic!("unexpected {other:?}"),
@@ -170,44 +170,44 @@ mod tests {
     fn timestamp_column_reads_text_in_the_form_as_valid() {
         let stored = text("2026-12-09T09:30:00Z");
         let expected = Some(timestamp("2026-12-09T09:30:00Z"));
-        assert_eq!(column(ValueType::Timestamp, stored), expected);
+        assert_eq!(column(ScalarType::Timestamp, stored), expected);
     }
 
     #[test]
     fn timestamp_column_keeps_other_text_as_malformed() {
         let stored = text("2026-12-09 09:30:00");
         let expected = Scalar::Timestamp(malformed("2026-12-09 09:30:00"));
-        assert_eq!(column(ValueType::Timestamp, stored), Some(expected));
+        assert_eq!(column(ScalarType::Timestamp, stored), Some(expected));
     }
 
     #[test]
     fn timestamp_column_keeps_numbers_as_malformed_text() {
         let expected = |raw: &str| Some(Scalar::Timestamp(malformed(raw)));
         assert_eq!(
-            column(ValueType::Timestamp, SqlValue::Integer(1_700_000_000)),
+            column(ScalarType::Timestamp, SqlValue::Integer(1_700_000_000)),
             expected("1700000000")
         );
         assert_eq!(
-            column(ValueType::Timestamp, SqlValue::Real(1.5)),
+            column(ScalarType::Timestamp, SqlValue::Real(1.5)),
             expected("1.5")
         );
     }
 
     #[test]
     fn timestamp_column_reads_null_as_none() {
-        assert_eq!(column(ValueType::Timestamp, SqlValue::Null), None);
+        assert_eq!(column(ScalarType::Timestamp, SqlValue::Null), None);
     }
 
     #[test]
     fn timestamp_column_reads_a_blob_as_lossy_utf8_text() {
         let valid = SqlValue::Blob(b"2026-12-09T09:30:00Z".to_vec());
         assert_eq!(
-            column(ValueType::Timestamp, valid),
+            column(ScalarType::Timestamp, valid),
             Some(timestamp("2026-12-09T09:30:00Z"))
         );
         let invalid = SqlValue::Blob(vec![b'a', 0xff]);
         assert_eq!(
-            column(ValueType::Timestamp, invalid),
+            column(ScalarType::Timestamp, invalid),
             Some(Scalar::Timestamp(malformed("a\u{fffd}")))
         );
     }
@@ -215,36 +215,36 @@ mod tests {
     #[test]
     fn date_column_reads_like_a_timestamp_column() {
         let valid = Scalar::Date(FormattedText::Valid(Date::new("2026-12-09").unwrap()));
-        assert_eq!(column(ValueType::Date, text("2026-12-09")), Some(valid));
+        assert_eq!(column(ScalarType::Date, text("2026-12-09")), Some(valid));
         assert_eq!(
-            column(ValueType::Date, SqlValue::Integer(20261209)),
+            column(ScalarType::Date, SqlValue::Integer(20261209)),
             Some(Scalar::Date(malformed("20261209")))
         );
-        assert_eq!(column(ValueType::Date, SqlValue::Null), None);
+        assert_eq!(column(ScalarType::Date, SqlValue::Null), None);
         assert_eq!(
-            column(ValueType::Date, SqlValue::Blob(b"x".to_vec())),
+            column(ScalarType::Date, SqlValue::Blob(b"x".to_vec())),
             Some(Scalar::Date(malformed("x")))
         );
     }
 
     #[test]
     fn other_columns_follow_the_storage_class() {
-        for value_type in [ValueType::Text, ValueType::Number, ValueType::Any] {
-            assert_eq!(column(value_type, SqlValue::Null), None);
+        for scalar_type in [ScalarType::Text, ScalarType::Number, ScalarType::Any] {
+            assert_eq!(column(scalar_type, SqlValue::Null), None);
             assert_eq!(
-                column(value_type, SqlValue::Integer(3)),
+                column(scalar_type, SqlValue::Integer(3)),
                 Some(Scalar::Number(Number::integer(3)))
             );
             assert_eq!(
-                column(value_type, SqlValue::Real(1.5)),
+                column(scalar_type, SqlValue::Real(1.5)),
                 Some(Scalar::Number(Number::real(1.5).unwrap()))
             );
             assert_eq!(
-                column(value_type, text("2026-12-09")),
+                column(scalar_type, text("2026-12-09")),
                 Some(Scalar::Text("2026-12-09".into()))
             );
             assert_eq!(
-                column(value_type, SqlValue::Blob(vec![1, 2])),
+                column(scalar_type, SqlValue::Blob(vec![1, 2])),
                 Some(Scalar::Blob(vec![1, 2]))
             );
         }
@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn nan_is_read_as_none() {
-        assert_eq!(column(ValueType::Any, SqlValue::Real(f64::NAN)), None);
+        assert_eq!(column(ScalarType::Any, SqlValue::Real(f64::NAN)), None);
     }
 
     #[test]
