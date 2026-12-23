@@ -94,4 +94,8 @@ cargo fmt --all                  # 整形(push の前に必ず)
 cargo clippy --all-targets       # lint
 ```
 
-push の前に `cargo fmt --all` と `cargo clippy --all-targets` を通す。
+push の前に `cargo fmt --all` と `cargo clippy --all-targets -- -D warnings` を通す。CI も同じ検査を PR の先頭のコミットに対して行う。
+
+### 使う側がまだないコミット
+
+部品と、それを使う側を別のコミットに分けるときは、部品に `#[expect(dead_code)]` を付け、使う側を入れるコミットで外す。外し忘れると `unfulfilled_lint_expectations` で clippy が落ちる。PR には残さない(CI が `expect(dead_code)` を見つけると落ちる)。
