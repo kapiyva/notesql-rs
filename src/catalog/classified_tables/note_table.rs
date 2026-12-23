@@ -1,11 +1,13 @@
-use super::classified_tables::is_required_note_column;
-use super::raw_table::{RawColumn, RawTable};
+use super::is_required_note_column;
 use super::reference_column::{ReferenceTarget, find_reference_target};
-use super::{Cardinality, PropertyKind, PropertyName, PropertySchema, ScalarType, TableName};
+use crate::catalog::raw_table::{RawColumn, RawTable};
+use crate::catalog::{
+    Cardinality, PropertyKind, PropertyName, PropertySchema, ScalarType, TableName,
+};
 
-pub(super) struct NoteTable {
-    pub(super) name: TableName,
-    pub(super) properties: Vec<PropertySchema>,
+pub(in crate::catalog) struct NoteTable {
+    pub(in crate::catalog) name: TableName,
+    pub(in crate::catalog) properties: Vec<PropertySchema>,
 }
 
 impl NoteTable {
@@ -34,8 +36,8 @@ impl NoteTable {
 
 #[cfg(test)]
 mod tests {
-    use super::super::raw_table::test_support::{foreign_key, note, summary};
     use super::*;
+    use crate::catalog::raw_table::test_support::{foreign_key, note, summary};
 
     fn targets(notes: &[&str], choices: &[&str]) -> Vec<ReferenceTarget> {
         let notes = notes

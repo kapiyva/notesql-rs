@@ -1,6 +1,11 @@
-use super::junction_table::JunctionTable;
-use super::note_table::NoteTable;
-use super::{PropertySchema, TableName};
+mod property_schema;
+mod scalar_type;
+
+pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
+pub use scalar_type::ScalarType;
+
+use super::TableName;
+use super::classified_tables::{JunctionTable, NoteTable};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteSchema {
@@ -41,10 +46,10 @@ fn without_ambiguous_names(properties: Vec<PropertySchema>) -> Vec<PropertySchem
 
 #[cfg(test)]
 mod tests {
-    use super::super::classified_tables::ClassifiedTables;
-    use super::super::raw_table::test_support::{choice, foreign_key, junction, note, summary};
-    use super::super::raw_table::{RawTable, RawTables};
     use super::*;
+    use crate::catalog::classified_tables::ClassifiedTables;
+    use crate::catalog::raw_table::test_support::{choice, foreign_key, junction, note, summary};
+    use crate::catalog::raw_table::{RawTable, RawTables};
 
     fn build(tables: Vec<RawTable>) -> Vec<NoteSchema> {
         let tables = ClassifiedTables::new(RawTables(tables));

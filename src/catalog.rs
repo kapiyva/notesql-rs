@@ -1,23 +1,13 @@
 mod classified_tables;
-mod column_name;
-mod column_shape;
-mod junction_table;
+mod name;
 mod note_schema;
-mod note_table;
-mod property_name;
-mod property_schema;
 mod raw_table;
-mod reference_column;
-mod scalar_type;
-mod table_name;
 
-pub use column_name::ColumnName;
-pub use note_schema::NoteSchema;
-pub use property_name::PropertyName;
-pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
+pub use name::{ColumnName, PropertyName, TableName};
+pub use note_schema::{
+    Cardinality, NoteSchema, OwnerColumn, PropertyKind, PropertySchema, ScalarType,
+};
 pub(crate) use raw_table::RawTables;
-pub use scalar_type::ScalarType;
-pub use table_name::TableName;
 
 use self::classified_tables::ClassifiedTables;
 

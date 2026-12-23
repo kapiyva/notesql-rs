@@ -1,18 +1,3 @@
-use std::cmp::Ordering;
-use std::hash::{Hash, Hasher};
-
-pub(crate) fn eq_identifiers(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
-}
-
-pub(crate) fn hash_identifier<H: Hasher>(name: &str, state: &mut H) {
-    name.to_ascii_lowercase().hash(state)
-}
-
-pub(crate) fn cmp_identifiers(a: &str, b: &str) -> Ordering {
-    a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())
-}
-
 pub(crate) fn quote_identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
