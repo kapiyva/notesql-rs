@@ -1,13 +1,13 @@
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
-use crate::sql_util::{cmp_identifiers, eq_identifiers, hash_identifier};
+use super::{cmp_identifiers, eq_identifiers, hash_identifier};
 
 #[derive(Debug, Clone)]
-pub struct ColumnName(String);
+pub struct TableName(String);
 
-impl ColumnName {
-    pub(crate) fn new(value: impl Into<String>) -> Self {
+impl TableName {
+    pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
     }
 
@@ -16,33 +16,33 @@ impl ColumnName {
     }
 }
 
-impl PartialEq for ColumnName {
+impl PartialEq for TableName {
     fn eq(&self, other: &Self) -> bool {
         eq_identifiers(&self.0, &other.0)
     }
 }
 
-impl Eq for ColumnName {}
+impl Eq for TableName {}
 
-impl Hash for ColumnName {
+impl Hash for TableName {
     fn hash<H: Hasher>(&self, state: &mut H) {
         hash_identifier(&self.0, state)
     }
 }
 
-impl PartialOrd for ColumnName {
+impl PartialOrd for TableName {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for ColumnName {
+impl Ord for TableName {
     fn cmp(&self, other: &Self) -> Ordering {
         cmp_identifiers(&self.0, &other.0)
     }
 }
 
-impl std::fmt::Display for ColumnName {
+impl std::fmt::Display for TableName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
@@ -56,41 +56,41 @@ mod tests {
 
     #[test]
     fn accepts_empty() {
-        assert_eq!(ColumnName::new("").as_str(), "");
+        assert_eq!(TableName::new("").as_str(), "");
     }
 
     #[test]
     fn equal_ignoring_ascii_case_and_keeps_spelling() {
-        let name = ColumnName::new("Tag");
-        assert_eq!(name, ColumnName::new("tag"));
+        let name = TableName::new("Tag");
+        assert_eq!(name, TableName::new("tag"));
         assert_eq!(name.as_str(), "Tag");
         assert_eq!(name.to_string(), "Tag");
     }
 
     #[test]
     fn differs_in_non_ascii_case() {
-        assert_ne!(ColumnName::new("É"), ColumnName::new("é"));
+        assert_ne!(TableName::new("É"), TableName::new("é"));
     }
 
     #[test]
     fn equal_values_hash_equal() {
-        let set: HashSet<ColumnName> = [
-            ColumnName::new("Tag"),
-            ColumnName::new("TAG"),
-            ColumnName::new("other"),
+        let set: HashSet<TableName> = [
+            TableName::new("Tag"),
+            TableName::new("TAG"),
+            TableName::new("other"),
         ]
         .into();
         assert_eq!(set.len(), 2);
-        assert!(set.contains(&ColumnName::new("tAg")));
+        assert!(set.contains(&TableName::new("tAg")));
     }
 
     #[test]
     fn ordering_ignores_ascii_case() {
         assert_eq!(
-            ColumnName::new("Tag").cmp(&ColumnName::new("tag")),
+            TableName::new("Tag").cmp(&TableName::new("tag")),
             Ordering::Equal
         );
-        assert!(ColumnName::new("B") > ColumnName::new("a"));
-        assert!(ColumnName::new("a") < ColumnName::new("B"));
+        assert!(TableName::new("B") > TableName::new("a"));
+        assert!(TableName::new("a") < TableName::new("B"));
     }
 }
