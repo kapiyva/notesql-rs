@@ -571,3 +571,44 @@ fn junction_rows_with_an_integer_owner_are_left_out() {
     let one = db.note("task", &NoteId::new("1")).unwrap().unwrap();
     assert_eq!(value_of(&one, "tag"), choices(&[]));
 }
+
+#[test]
+fn note_table_with_mixed_case_fixed_columns_is_read() {
+    let db = open_with(
+        "upper_columns",
+        &[
+            "CREATE TABLE task (ID TEXT PRIMARY KEY NOT NULL, Title TEXT, BODY TEXT NOT NULL,
+                Created_At TEXT NOT NULL, Updated_At TEXT NOT NULL, due_at TEXT);
+             INSERT INTO task VALUES
+                ('t1', 'Write', 'body', '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', NULL);",
+        ],
+    );
+    let notes = db.notes("task").unwrap();
+    let one = db.note("task", &NoteId::new("t1")).unwrap().unwrap();
+    assert_eq!(notes.as_slice(), std::slice::from_ref(&one));
+    assert_eq!(one.title().map(|t| t.as_str()), Some("Write"));
+    assert_eq!(one.body().as_str(), "body");
+    assert_eq!(one.created_at(), &ts("2026-12-01T00:00:00Z"));
+    assert_eq!(one.updated_at(), &ts("2026-12-02T00:00:00Z"));
+    let names: Vec<&str> = one.properties().iter().map(|p| p.name().as_str()).collect();
+    assert_eq!(names, ["due_at"]);
+}
+
+#[test]
+fn column_and_junction_that_differ_only_in_case_cancel_each_other() {
+    let db = open_with(
+        "tag_case",
+        &[
+            "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
+            &plain_task_sql(", Tag TEXT"),
+            "CREATE TABLE task_tag (
+                task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE
+             );
+             INSERT INTO task VALUES
+                ('t', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'x');",
+        ],
+    );
+    let note = db.note("task", &NoteId::new("t")).unwrap().unwrap();
+    assert!(note.properties().is_empty());
+}

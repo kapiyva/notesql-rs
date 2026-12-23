@@ -1,4 +1,5 @@
 mod classified_tables;
+mod column_name;
 mod column_shape;
 mod junction_table;
 mod note_schema;
@@ -10,6 +11,7 @@ mod reference_column;
 mod scalar_type;
 mod table_name;
 
+pub use column_name::ColumnName;
 pub use note_schema::NoteSchema;
 pub use property_name::PropertyName;
 pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
@@ -50,15 +52,15 @@ impl Catalog {
     }
 
     pub(crate) fn find_note_schema(&self, name: &str) -> Option<&NoteSchema> {
+        let name = TableName::new(name);
         self.note_schemas
             .iter()
-            .find(|schema| schema.table().as_str().eq_ignore_ascii_case(name))
+            .find(|schema| schema.table() == &name)
     }
 
     pub(crate) fn find_choice_table(&self, name: &str) -> Option<&TableName> {
-        self.choice_tables
-            .iter()
-            .find(|table| table.as_str().eq_ignore_ascii_case(name))
+        let name = TableName::new(name);
+        self.choice_tables.iter().find(|table| *table == &name)
     }
 }
 

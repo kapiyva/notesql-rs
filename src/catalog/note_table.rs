@@ -16,7 +16,7 @@ impl NoteTable {
                     Some(target) => target.to_property_kind(Cardinality::Single),
                     None => PropertyKind::Scalar(ScalarType::infer(&column)),
                 };
-                PropertySchema::new(PropertyName::new(column.name), kind)
+                PropertySchema::new(PropertyName::new(column.name.as_str()), kind)
             };
             table
                 .columns

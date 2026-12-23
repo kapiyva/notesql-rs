@@ -123,7 +123,7 @@ fn reference_id(stored: SqlValue) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{OwnerColumn, TableName};
+    use crate::catalog::{ColumnName, OwnerColumn, TableName};
 
     fn text(value: &str) -> SqlValue {
         SqlValue::Text(value.to_owned())
@@ -160,7 +160,7 @@ mod tests {
     fn multiple() -> Cardinality {
         Cardinality::Multiple(OwnerColumn::new(
             TableName::new("task_tag"),
-            "task".to_owned(),
+            ColumnName::new("task"),
         ))
     }
 

@@ -1,4 +1,4 @@
-use super::{PropertyName, ScalarType, TableName};
+use super::{ColumnName, PropertyName, ScalarType, TableName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertySchema {
@@ -60,11 +60,11 @@ pub enum Cardinality {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnerColumn {
     junction_table: TableName,
-    name: String,
+    name: ColumnName,
 }
 
 impl OwnerColumn {
-    pub(crate) fn new(junction_table: TableName, name: String) -> Self {
+    pub(crate) fn new(junction_table: TableName, name: ColumnName) -> Self {
         Self {
             junction_table,
             name,
@@ -75,7 +75,7 @@ impl OwnerColumn {
         &self.junction_table
     }
 
-    pub fn name(&self) -> &str {
+    pub fn name(&self) -> &ColumnName {
         &self.name
     }
 }
@@ -85,7 +85,7 @@ mod tests {
     use super::*;
 
     fn owner() -> OwnerColumn {
-        OwnerColumn::new(TableName::new("task_tag"), "task".to_owned())
+        OwnerColumn::new(TableName::new("task_tag"), ColumnName::new("task"))
     }
 
     #[test]

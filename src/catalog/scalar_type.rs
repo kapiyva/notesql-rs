@@ -13,10 +13,11 @@ pub enum ScalarType {
 
 impl ScalarType {
     pub(super) fn infer(column: &RawColumn) -> Self {
-        if column.name.ends_with("_at") {
+        let name = column.name.as_str().to_ascii_lowercase();
+        if name.ends_with("_at") {
             return Self::Timestamp;
         }
-        if column.name.ends_with("_date") {
+        if name.ends_with("_date") {
             return Self::Date;
         }
         let declared = column.declared_type.to_ascii_uppercase();
@@ -44,6 +45,8 @@ mod tests {
             ("due_at", "TEXT", ScalarType::Timestamp),
             ("due_at", "", ScalarType::Timestamp),
             ("entry_date", "INTEGER", ScalarType::Date),
+            ("Due_AT", "TEXT", ScalarType::Timestamp),
+            ("Entry_Date", "", ScalarType::Date),
             ("x", "INTEGER", ScalarType::Number),
             ("x", "bigint", ScalarType::Number),
             ("x", "POINT", ScalarType::Number),

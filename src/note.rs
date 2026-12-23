@@ -74,11 +74,7 @@ impl Note {
         let id = NoteId::new(id);
         let properties = {
             let to_property = |schema: &PropertySchema| {
-                let column = || {
-                    columns
-                        .remove(schema.name().as_str())
-                        .unwrap_or(SqlValue::Null)
-                };
+                let column = || columns.remove(schema.name()).unwrap_or(SqlValue::Null);
                 let junction_ids = || junctions.ids_of(schema.name(), &id);
                 let value = PropertyValue::parse(schema.kind(), column, junction_ids);
                 Property::new(schema.name().clone(), value)
@@ -162,7 +158,7 @@ struct NoteRow {
     body: SqlValue,
     created_at: SqlValue,
     updated_at: SqlValue,
-    columns: HashMap<String, SqlValue>,
+    columns: HashMap<PropertyName, SqlValue>,
 }
 
 impl NoteRow {
@@ -170,7 +166,7 @@ impl NoteRow {
         let columns = {
             let to_column = |property: &PropertySchema| {
                 let name = property.name().as_str();
-                Ok((name.to_owned(), row.get(name)?))
+                Ok((property.name().clone(), row.get(name)?))
             };
             column_properties(properties)
                 .map(to_column)
@@ -265,7 +261,7 @@ fn junctions_sql(
         let target = quote_identifier(property.name().as_str());
         let junction = quote_identifier(owner_column.junction_table().as_str());
         let note = quote_identifier(table.as_str());
-        let owner = format!("j.{}", quote_identifier(owner_column.name()));
+        let owner = format!("j.{}", quote_identifier(owner_column.name().as_str()));
         format!(
             "SELECT {label} AS property, n.\"id\" AS owner_id, j.{target} AS target_id \
              FROM {junction} j JOIN {note} n ON n.\"id\" = {owner} \
@@ -440,7 +436,7 @@ mod tests {
         let mut values = valid_fixed();
         values
             .columns
-            .insert("due".to_owned(), SqlValue::Integer(3));
+            .insert(PropertyName::new("due"), SqlValue::Integer(3));
         let note = Note::parse(values, schema.properties(), &junctions).unwrap();
         let names: Vec<&str> = note
             .properties()
@@ -487,7 +483,7 @@ mod tests {
         let mut values = valid_fixed();
         values
             .columns
-            .insert("status".to_owned(), SqlValue::Integer(1));
+            .insert(PropertyName::new("status"), SqlValue::Integer(1));
         let note = Note::parse(values, schema.properties(), &no_junctions()).unwrap();
         assert_eq!(note.properties()[0].value(), &PropertyValue::Choice(None));
     }

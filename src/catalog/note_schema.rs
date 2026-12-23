@@ -34,13 +34,7 @@ impl NoteSchema {
 fn without_ambiguous_names(properties: Vec<PropertySchema>) -> Vec<PropertySchema> {
     properties
         .iter()
-        .filter(|p| {
-            properties
-                .iter()
-                .filter(|q| q.name().as_str().eq_ignore_ascii_case(p.name().as_str()))
-                .count()
-                == 1
-        })
+        .filter(|p| properties.iter().filter(|q| q.name() == p.name()).count() == 1)
         .cloned()
         .collect()
 }

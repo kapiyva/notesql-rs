@@ -302,14 +302,14 @@ fn is_multiple_choice(kind: &PropertyKind, target: &str, via: &str, owner: &str)
     matches!(kind, PropertyKind::Choice { table, cardinality: Cardinality::Multiple(owner_column) }
         if table.as_str() == target
             && owner_column.junction_table().as_str() == via
-            && owner_column.name() == owner)
+            && owner_column.name().as_str() == owner)
 }
 
 fn is_multiple_relation(kind: &PropertyKind, target: &str, via: &str, owner: &str) -> bool {
     matches!(kind, PropertyKind::Relation { table, cardinality: Cardinality::Multiple(owner_column) }
         if table.as_str() == target
             && owner_column.junction_table().as_str() == via
-            && owner_column.name() == owner)
+            && owner_column.name().as_str() == owner)
 }
 
 fn properties_of(db: &Database, table: &str) -> Vec<NameAndKind> {
