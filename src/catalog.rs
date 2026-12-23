@@ -1,4 +1,5 @@
 mod classified_tables;
+mod column_name;
 mod column_shape;
 mod junction_table;
 mod note_schema;
@@ -7,15 +8,16 @@ mod property_name;
 mod property_schema;
 mod raw_table;
 mod reference_column;
+mod scalar_type;
 mod table_name;
-mod value_type;
 
+pub use column_name::ColumnName;
 pub use note_schema::NoteSchema;
 pub use property_name::PropertyName;
-pub use property_schema::{Cardinality, PropertyKind, PropertySchema};
+pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
 pub(crate) use raw_table::RawTables;
+pub use scalar_type::ScalarType;
 pub use table_name::TableName;
-pub use value_type::ValueType;
 
 use self::classified_tables::ClassifiedTables;
 
@@ -49,10 +51,16 @@ impl Catalog {
         &self.choice_tables
     }
 
-    pub(crate) fn find_choice_table(&self, name: &str) -> Option<&TableName> {
-        self.choice_tables
+    pub(crate) fn find_note_schema(&self, name: &str) -> Option<&NoteSchema> {
+        let name = TableName::new(name);
+        self.note_schemas
             .iter()
-            .find(|table| table.as_str().eq_ignore_ascii_case(name))
+            .find(|schema| schema.table() == &name)
+    }
+
+    pub(crate) fn find_choice_table(&self, name: &str) -> Option<&TableName> {
+        let name = TableName::new(name);
+        self.choice_tables.iter().find(|table| *table == &name)
     }
 }
 
@@ -74,6 +82,23 @@ mod tests {
             read("CREATE TABLE Todo_Tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL)");
         let found = catalog.find_choice_table("TODO_tag");
         assert_eq!(found.map(TableName::as_str), Some("Todo_Tag"));
+    }
+
+    #[test]
+    fn find_note_schema_ignores_ascii_case_and_returns_catalog_spelling() {
+        let catalog = read(
+            "CREATE TABLE Todo_Task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        );
+        let found = catalog.find_note_schema("TODO_task");
+        assert_eq!(found.map(|s| s.table().as_str()), Some("Todo_Task"));
+    }
+
+    #[test]
+    fn find_note_schema_skips_choice_and_unknown_tables() {
+        let catalog = read("CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL)");
+        assert_eq!(catalog.find_note_schema("c"), None);
+        assert_eq!(catalog.find_note_schema("missing"), None);
     }
 
     #[test]

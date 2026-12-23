@@ -3,7 +3,7 @@ use rusqlite::config::DbConfig;
 use std::path::PathBuf;
 
 use notesql::Database;
-use notesql::catalog::{Cardinality, PropertyKind, TableName, ValueType};
+use notesql::catalog::{Cardinality, PropertyKind, ScalarType, TableName};
 
 const BASIC: &str = include_str!("fixtures/basic.sql");
 const TODO: &str = include_str!("fixtures/todo.sql");
@@ -277,24 +277,39 @@ fn held_snapshot_is_unchanged_when_catalog_refreshes() {
 
 type NameAndKind = (String, PropertyKind);
 
-fn value(name: &str, value_type: ValueType) -> NameAndKind {
-    (name.to_string(), PropertyKind::Value(value_type))
+fn scalar(scalar_type: ScalarType) -> PropertyKind {
+    PropertyKind::Scalar(scalar_type)
 }
 
-fn choice(name: &str, table: &str, cardinality: Cardinality) -> NameAndKind {
+fn single_choice(table: &str) -> PropertyKind {
     let table = TableName::new(table);
-    (
-        name.to_string(),
-        PropertyKind::Choice { table, cardinality },
-    )
+    let cardinality = Cardinality::Single;
+    PropertyKind::Choice { table, cardinality }
 }
 
-fn relation(name: &str, table: &str, cardinality: Cardinality) -> NameAndKind {
+fn single_relation(table: &str) -> PropertyKind {
     let table = TableName::new(table);
-    (
-        name.to_string(),
-        PropertyKind::Relation { table, cardinality },
-    )
+    let cardinality = Cardinality::Single;
+    PropertyKind::Relation { table, cardinality }
+}
+
+fn kind_of<'a>(properties: &'a [NameAndKind], name: &str) -> &'a PropertyKind {
+    let found = properties.iter().find(|(property, _)| property == name);
+    &found.unwrap().1
+}
+
+fn is_multiple_choice(kind: &PropertyKind, target: &str, via: &str, owner: &str) -> bool {
+    matches!(kind, PropertyKind::Choice { table, cardinality: Cardinality::Multiple(owner_column) }
+        if table.as_str() == target
+            && owner_column.junction_table().as_str() == via
+            && owner_column.name().as_str() == owner)
+}
+
+fn is_multiple_relation(kind: &PropertyKind, target: &str, via: &str, owner: &str) -> bool {
+    matches!(kind, PropertyKind::Relation { table, cardinality: Cardinality::Multiple(owner_column) }
+        if table.as_str() == target
+            && owner_column.junction_table().as_str() == via
+            && owner_column.name().as_str() == owner)
 }
 
 fn properties_of(db: &Database, table: &str) -> Vec<NameAndKind> {
@@ -311,6 +326,10 @@ fn properties_of(db: &Database, table: &str) -> Vec<NameAndKind> {
         .collect()
 }
 
+fn property_names(properties: &[NameAndKind]) -> Vec<&str> {
+    properties.iter().map(|(name, _)| name.as_str()).collect()
+}
+
 #[test]
 fn basic_format_has_no_properties() {
     let path = db_path("basic_props");
@@ -324,14 +343,27 @@ fn todo_format_properties() {
     let path = db_path("todo_props");
     apply(&path, &[TODO]);
     let db = Database::open(&path).unwrap();
+    let properties = properties_of(&db, "todo_task");
     assert_eq!(
-        properties_of(&db, "todo_task"),
-        [
-            choice("status", "todo_status", Cardinality::Single),
-            value("due_at", ValueType::Timestamp),
-            value("completed_at", ValueType::Timestamp),
-            choice("tag", "todo_tag", Cardinality::Multiple),
-        ]
+        property_names(&properties),
+        ["status", "due_at", "completed_at", "tag"]
+    );
+    assert_eq!(
+        kind_of(&properties, "status"),
+        &single_choice("todo_status")
+    );
+    assert_eq!(
+        kind_of(&properties, "due_at"),
+        &scalar(ScalarType::Timestamp)
+    );
+    assert_eq!(
+        kind_of(&properties, "completed_at"),
+        &scalar(ScalarType::Timestamp)
+    );
+    let kind = kind_of(&properties, "tag");
+    assert!(
+        is_multiple_choice(kind, "todo_tag", "todo_task_tag", "task"),
+        "{kind:?}"
     );
 }
 
@@ -340,13 +372,17 @@ fn diary_format_properties() {
     let path = db_path("diary_props");
     apply(&path, &[DIARY]);
     let db = Database::open(&path).unwrap();
+    let properties = properties_of(&db, "diary_entry");
+    assert_eq!(property_names(&properties), ["entry_date", "mood", "tag"]);
     assert_eq!(
-        properties_of(&db, "diary_entry"),
-        [
-            value("entry_date", ValueType::Date),
-            value("mood", ValueType::Text),
-            choice("tag", "diary_tag", Cardinality::Multiple),
-        ]
+        kind_of(&properties, "entry_date"),
+        &scalar(ScalarType::Date)
+    );
+    assert_eq!(kind_of(&properties, "mood"), &scalar(ScalarType::Text));
+    let kind = kind_of(&properties, "tag");
+    assert!(
+        is_multiple_choice(kind, "diary_tag", "diary_entry_tag", "entry"),
+        "{kind:?}"
     );
 }
 
@@ -384,24 +420,49 @@ fn properties_with_relations_self_links_and_unusual_foreign_keys() {
         ],
     );
     let db = Database::open(&path).unwrap();
+    let properties = properties_of(&db, "task");
     assert_eq!(
-        properties_of(&db, "task"),
+        property_names(&properties),
         [
-            value("score", ValueType::Number),
-            choice("kind", "Kind", Cardinality::Single),
-            value("kind_label", ValueType::Text),
-            value("twice", ValueType::Text),
-            relation("owner", "project", Cardinality::Single),
-            value("ref_a", ValueType::Text),
-            value("ref_b", ValueType::Text),
-            relation("related", "task", Cardinality::Multiple),
-            relation("task", "task", Cardinality::Multiple),
-            relation("project", "project", Cardinality::Multiple),
+            "score",
+            "kind",
+            "kind_label",
+            "twice",
+            "owner",
+            "ref_a",
+            "ref_b",
+            "related",
+            "task",
+            "project"
         ]
     );
-    assert_eq!(
-        properties_of(&db, "project"),
-        [relation("task", "task", Cardinality::Multiple)]
+    let single_valued = [
+        ("score", scalar(ScalarType::Number)),
+        ("kind", single_choice("Kind")),
+        ("kind_label", scalar(ScalarType::Text)),
+        ("twice", scalar(ScalarType::Text)),
+        ("owner", single_relation("project")),
+        ("ref_a", scalar(ScalarType::Text)),
+        ("ref_b", scalar(ScalarType::Text)),
+    ];
+    for (name, expected) in single_valued {
+        assert_eq!(kind_of(&properties, name), &expected, "{name}");
+    }
+    let expected = [
+        ("related", "task", "task_link", "task"),
+        ("task", "task", "task_link", "related"),
+        ("project", "project", "task_project", "task"),
+    ];
+    for (name, target, via, owner) in expected {
+        let kind = kind_of(&properties, name);
+        assert!(is_multiple_relation(kind, target, via, owner), "{kind:?}");
+    }
+    let on_project = properties_of(&db, "project");
+    assert_eq!(property_names(&on_project), ["task"]);
+    let kind = kind_of(&on_project, "task");
+    assert!(
+        is_multiple_relation(kind, "task", "task_project", "project"),
+        "{kind:?}"
     );
 }
 
@@ -432,13 +493,13 @@ fn tables_and_junction_properties_are_in_name_order() {
         names(&db),
         (strs(&["note_a", "note_b"]), strs(&["tag_a", "tag_b"]))
     );
-    assert_eq!(
-        properties_of(&db, "note_a"),
-        [
-            choice("first", "tag_a", Cardinality::Multiple),
-            choice("second", "tag_b", Cardinality::Multiple),
-        ]
-    );
+    let properties = properties_of(&db, "note_a");
+    assert_eq!(property_names(&properties), ["first", "second"]);
+    let expected = [("first", "tag_a", "link_a"), ("second", "tag_b", "link_b")];
+    for (name, target, via) in expected {
+        let kind = kind_of(&properties, name);
+        assert!(is_multiple_choice(kind, target, via, "note"), "{kind:?}");
+    }
 }
 
 #[test]
@@ -461,12 +522,10 @@ fn foreign_key_does_not_affect_same_named_column_of_another_table() {
         ],
     );
     let db = Database::open(&path).unwrap();
-    assert_eq!(
-        properties_of(&db, "linked"),
-        [choice("status", "state", Cardinality::Single)]
-    );
-    assert_eq!(
-        properties_of(&db, "plain"),
-        [value("status", ValueType::Text)]
-    );
+    let linked = properties_of(&db, "linked");
+    assert_eq!(property_names(&linked), ["status"]);
+    assert_eq!(kind_of(&linked, "status"), &single_choice("state"));
+    let plain = properties_of(&db, "plain");
+    assert_eq!(property_names(&plain), ["status"]);
+    assert_eq!(kind_of(&plain, "status"), &scalar(ScalarType::Text));
 }

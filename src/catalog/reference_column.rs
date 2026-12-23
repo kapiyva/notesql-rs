@@ -1,9 +1,9 @@
 use super::raw_table::RawColumn;
-use super::{Cardinality, PropertyKind, PropertyName, PropertySchema, TableName};
+use super::{Cardinality, ColumnName, PropertyKind, PropertyName, PropertySchema, TableName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReferenceColumn {
-    pub(super) name: String,
+    pub(super) name: ColumnName,
     pub(super) target: ReferenceTarget,
 }
 
@@ -18,7 +18,7 @@ impl ReferenceColumn {
 
     pub(super) fn to_property_schema(&self, cardinality: Cardinality) -> PropertySchema {
         PropertySchema::new(
-            PropertyName::new(self.name.clone()),
+            PropertyName::new(self.name.as_str()),
             self.target.to_property_kind(cardinality),
         )
     }
@@ -59,8 +59,7 @@ pub(super) fn find_reference_target(
         .foreign_key_target
         .as_ref()
         .filter(|t| t.is_id_column())?;
-    let is_written_table =
-        |target: &&ReferenceTarget| target.table().as_str().eq_ignore_ascii_case(&written.table);
+    let is_written_table = |target: &&ReferenceTarget| target.table() == &written.table;
     targets.iter().find(is_written_table).cloned()
 }
 
@@ -69,6 +68,7 @@ mod tests {
     use super::super::raw_table::RawTable;
     use super::super::raw_table::test_support::{choice, foreign_key, note};
     use super::*;
+    use crate::catalog::OwnerColumn;
 
     fn note_target(name: &str) -> ReferenceTarget {
         ReferenceTarget::Note(TableName::new(name))
@@ -80,7 +80,7 @@ mod tests {
 
     fn reference(name: &str, target: ReferenceTarget) -> ReferenceColumn {
         ReferenceColumn {
-            name: name.into(),
+            name: ColumnName::new(name),
             target,
         }
     }
@@ -94,7 +94,7 @@ mod tests {
         );
         let to_reference = |column: &RawColumn| {
             let target = find_reference_target(column, &targets)?;
-            Some(reference(&column.name, target))
+            Some(reference(column.name.as_str(), target))
         };
         first.columns.iter().filter_map(to_reference).collect()
     }
@@ -179,15 +179,16 @@ mod tests {
 
     #[test]
     fn to_property_schema_keeps_name_and_target_with_given_cardinality() {
-        let property =
-            reference("tag", choice_target("tag")).to_property_schema(Cardinality::Multiple);
+        let owner_column = OwnerColumn::new(TableName::new("task_tag"), ColumnName::new("task"));
+        let property = reference("tag", choice_target("tag"))
+            .to_property_schema(Cardinality::Multiple(owner_column.clone()));
         assert_eq!(
             property,
             PropertySchema::new(
                 PropertyName::new("tag"),
                 PropertyKind::Choice {
                     table: TableName::new("tag"),
-                    cardinality: Cardinality::Multiple,
+                    cardinality: Cardinality::Multiple(owner_column),
                 }
             )
         );

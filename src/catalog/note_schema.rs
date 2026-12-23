@@ -68,8 +68,8 @@ mod tests {
             summary(result[0].properties()),
             [
                 "own: Text",
-                "first: choice a Multiple",
-                "second: choice b Multiple"
+                "first: choice a Multiple(task_a.task)",
+                "second: choice b Multiple(task_b.task)"
             ]
         );
     }
@@ -83,11 +83,11 @@ mod tests {
         ]);
         assert_eq!(
             summary(result[0].properties()),
-            ["task: relation task Multiple"]
+            ["task: relation task Multiple(task_project.project)"]
         );
         assert_eq!(
             summary(result[1].properties()),
-            ["project: relation project Multiple"]
+            ["project: relation project Multiple(task_project.task)"]
         );
     }
 
@@ -103,6 +103,29 @@ mod tests {
             junction("task_tag", ("task", "task"), ("tag", "tag")),
         ]);
         assert_eq!(summary(result[0].properties()), ["keep: Text"]);
+    }
+
+    #[test]
+    fn names_that_differ_only_in_ascii_case_are_both_dropped() {
+        let result = build(vec![
+            note("task", &["Tag", "keep"], Vec::new()),
+            choice("tag"),
+            junction("task_tag", ("task", "task"), ("tag", "tag")),
+        ]);
+        assert_eq!(summary(result[0].properties()), ["keep: Text"]);
+    }
+
+    #[test]
+    fn names_that_differ_in_non_ascii_case_are_kept() {
+        let result = build(vec![
+            note("task", &["É"], Vec::new()),
+            choice("é"),
+            junction("task_e", ("task", "task"), ("é", "é")),
+        ]);
+        assert_eq!(
+            summary(result[0].properties()),
+            ["É: Text", "é: choice é Multiple(task_e.task)"]
+        );
     }
 
     #[test]
@@ -127,8 +150,8 @@ mod tests {
         assert_eq!(
             summary(result[1].properties()),
             [
-                "main: relation project Multiple",
-                "sub: relation project Multiple"
+                "main: relation project Multiple(task_main.task)",
+                "sub: relation project Multiple(task_sub.task)"
             ]
         );
     }

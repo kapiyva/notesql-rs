@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Row};
 use std::collections::BTreeMap;
 
-use super::TableName;
+use super::{ColumnName, TableName};
 use crate::error::InternalSqliteError;
 
 // 読み込まれていないモジュールの仮想テーブルは pragma_table_info がエラーになり、カタログ全体を読めなくする
@@ -49,7 +49,7 @@ impl RawTable {
 
 #[derive(Debug)]
 pub(super) struct RawColumn {
-    pub(super) name: String,
+    pub(super) name: ColumnName,
     pub(super) declared_type: String,
     pub(super) not_null: bool,
     pub(super) pk_position: i64,
@@ -58,21 +58,21 @@ pub(super) struct RawColumn {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RawForeignKeyTarget {
-    pub(super) table: String,
-    pub(super) column: Option<String>,
+    pub(super) table: TableName,
+    pub(super) column: Option<ColumnName>,
 }
 
 impl RawForeignKeyTarget {
     pub(super) fn is_id_column(&self) -> bool {
         self.column
-            .as_deref()
-            .is_none_or(|column| column.eq_ignore_ascii_case("id"))
+            .as_ref()
+            .is_none_or(|column| *column == ColumnName::new("id"))
     }
 }
 
 struct ColumnRow {
     table: TableName,
-    name: String,
+    name: ColumnName,
     declared_type: String,
     not_null: bool,
     pk_position: i64,
@@ -82,7 +82,7 @@ impl ColumnRow {
     fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             table: TableName::new(row.get::<_, String>(0)?),
-            name: row.get(1)?,
+            name: ColumnName::new(row.get::<_, String>(1)?),
             declared_type: row.get(2)?,
             not_null: row.get(3)?,
             pk_position: row.get(4)?,
@@ -93,7 +93,7 @@ impl ColumnRow {
 pub(super) struct ForeignKeyRow {
     table: TableName,
     key_id: i64,
-    column: String,
+    column: ColumnName,
     target: RawForeignKeyTarget,
 }
 
@@ -102,10 +102,10 @@ impl ForeignKeyRow {
         Ok(Self {
             table: TableName::new(row.get::<_, String>(0)?),
             key_id: row.get(1)?,
-            column: row.get(2)?,
+            column: ColumnName::new(row.get::<_, String>(2)?),
             target: RawForeignKeyTarget {
-                table: row.get(3)?,
-                column: row.get(4)?,
+                table: TableName::new(row.get::<_, String>(3)?),
+                column: row.get::<_, Option<String>>(4)?.map(ColumnName::new),
             },
         })
     }
@@ -145,12 +145,15 @@ fn group_by_table<T>(
     grouped
 }
 
-fn find_foreign_key_target(column: &str, rows: &[ForeignKeyRow]) -> Option<RawForeignKeyTarget> {
+fn find_foreign_key_target(
+    column: &ColumnName,
+    rows: &[ForeignKeyRow],
+) -> Option<RawForeignKeyTarget> {
     let is_single_column_key =
         |row: &&ForeignKeyRow| rows.iter().filter(|r| r.key_id == row.key_id).count() == 1;
     let mut keys = rows
         .iter()
-        .filter(|row| row.column.eq_ignore_ascii_case(column))
+        .filter(|row| row.column == *column)
         .filter(is_single_column_key);
     match (keys.next(), keys.next()) {
         (Some(key), None) => Some(key.target.clone()),
@@ -162,7 +165,7 @@ fn find_foreign_key_target(column: &str, rows: &[ForeignKeyRow]) -> Option<RawFo
 #[cfg(test)]
 pub(in crate::catalog) mod test_support {
     use super::{ForeignKeyRow, RawColumn, RawForeignKeyTarget, RawTable, find_foreign_key_target};
-    use crate::catalog::{PropertyKind, PropertySchema, TableName};
+    use crate::catalog::{Cardinality, ColumnName, PropertyKind, PropertySchema, TableName};
 
     pub(in crate::catalog) fn column(
         name: &str,
@@ -171,7 +174,7 @@ pub(in crate::catalog) mod test_support {
         pk_position: i64,
     ) -> RawColumn {
         RawColumn {
-            name: name.into(),
+            name: ColumnName::new(name),
             declared_type: declared_type.into(),
             not_null,
             pk_position,
@@ -188,10 +191,10 @@ pub(in crate::catalog) mod test_support {
         ForeignKeyRow {
             table: TableName::new(""),
             key_id,
-            column: column.into(),
+            column: ColumnName::new(column),
             target: RawForeignKeyTarget {
-                table: target_table.into(),
-                column: target_column.map(Into::into),
+                table: TableName::new(target_table),
+                column: target_column.map(ColumnName::new),
             },
         }
     }
@@ -268,13 +271,23 @@ pub(in crate::catalog) mod test_support {
         properties
             .iter()
             .map(|p| {
+                let describe = |cardinality: &Cardinality| match cardinality {
+                    Cardinality::Single => "Single".to_owned(),
+                    Cardinality::Multiple(owner_column) => {
+                        format!(
+                            "Multiple({}.{})",
+                            owner_column.junction_table(),
+                            owner_column.name()
+                        )
+                    }
+                };
                 let kind = match p.kind() {
-                    PropertyKind::Value(v) => format!("{v:?}"),
+                    PropertyKind::Scalar(v) => format!("{v:?}"),
                     PropertyKind::Choice { table, cardinality } => {
-                        format!("choice {table} {cardinality:?}")
+                        format!("choice {table} {}", describe(cardinality))
                     }
                     PropertyKind::Relation { table, cardinality } => {
-                        format!("relation {table} {cardinality:?}")
+                        format!("relation {table} {}", describe(cardinality))
                     }
                 };
                 format!("{}: {kind}", p.name())
@@ -298,14 +311,18 @@ mod tests {
             foreign_key(3, "composite_y", "a", Some("label")),
         ];
         assert_eq!(
-            find_foreign_key_target("sole", &rows),
+            find_foreign_key_target(&ColumnName::new("sole"), &rows),
             Some(RawForeignKeyTarget {
-                table: "a".into(),
+                table: TableName::new("a"),
                 column: None,
             })
         );
         for column in ["twice", "composite_x", "composite_y", "none"] {
-            assert_eq!(find_foreign_key_target(column, &rows), None, "{column}");
+            assert_eq!(
+                find_foreign_key_target(&ColumnName::new(column), &rows),
+                None,
+                "{column}"
+            );
         }
     }
 }

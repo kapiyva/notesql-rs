@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::catalog::TableName;
 use crate::error::InternalSqliteError;
+use crate::sql_util::quote_identifier;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -42,7 +43,7 @@ pub(crate) fn select_all(
 ) -> Result<Vec<Choice>, ReadChoiceError> {
     let sql = format!(
         "SELECT {SELECTED_COLUMNS} FROM {} ORDER BY label, id",
-        table.quoted()
+        quote_identifier(table.as_str())
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows: Vec<ParsedRow> = stmt.query_map([], parse_row)?.collect::<Result<_, _>>()?;
@@ -58,7 +59,7 @@ pub(crate) fn select_one(
 ) -> Result<Option<Choice>, ReadChoiceError> {
     let sql = format!(
         "SELECT {SELECTED_COLUMNS} FROM {} WHERE id = ?1",
-        table.quoted()
+        quote_identifier(table.as_str())
     );
     let row = conn.query_row(&sql, [id.as_str()], parse_row).optional()?;
     row.transpose().map_err(ReadChoiceError::InvalidRow)
@@ -73,7 +74,7 @@ pub(crate) fn save(
     let sql = format!(
         "INSERT OR ABORT INTO {} (id, label) VALUES (?1, ?2) \
          ON CONFLICT (id) DO UPDATE SET label = excluded.label",
-        table.quoted()
+        quote_identifier(table.as_str())
     );
     conn.execute(&sql, [choice.id.as_str(), choice.label.as_str()])?;
     Ok(())
@@ -84,7 +85,10 @@ pub(crate) fn delete(
     table: &TableName,
     id: &ChoiceId,
 ) -> Result<usize, InternalSqliteError> {
-    let sql = format!("DELETE FROM {} WHERE id = ?1", table.quoted());
+    let sql = format!(
+        "DELETE FROM {} WHERE id = ?1",
+        quote_identifier(table.as_str())
+    );
     Ok(conn.execute(&sql, [id.as_str()])?)
 }
 

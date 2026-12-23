@@ -1,9 +1,9 @@
-use super::TableName;
 use super::column_shape::{ColumnShape, Nullability};
 use super::junction_table::JunctionTable;
 use super::note_table::NoteTable;
 use super::raw_table::{RawColumn, RawTable, RawTables};
 use super::reference_column::ReferenceTarget;
+use super::{ColumnName, TableName};
 
 const NOTE_COLUMNS: &[ColumnShape] = &[
     ColumnShape::new("title", Nullability::Any),
@@ -49,8 +49,11 @@ impl ClassifiedTables {
     }
 }
 
-pub(super) fn is_required_note_column(name: &str) -> bool {
-    name == "id" || NOTE_COLUMNS.iter().any(|c| c.name == name)
+pub(super) fn is_required_note_column(name: &ColumnName) -> bool {
+    *name == ColumnName::new("id")
+        || NOTE_COLUMNS
+            .iter()
+            .any(|c| *name == ColumnName::new(c.name))
 }
 
 fn names(tables: &[RawTable]) -> impl Iterator<Item = TableName> {
@@ -64,14 +67,15 @@ fn matches_shape(table: &RawTable, columns: &[ColumnShape]) -> bool {
 fn has_not_null_text_id_primary_key(table: &RawTable) -> bool {
     let mut keys = table.columns.iter().filter(|c| c.pk_position > 0);
     match (keys.next(), keys.next()) {
-        (Some(key), None) => key.name == "id" && is_text(key) && key.not_null,
+        (Some(key), None) => key.name == ColumnName::new("id") && is_text(key) && key.not_null,
         _ => false,
     }
 }
 
 fn has_column(table: &RawTable, shape: &ColumnShape) -> bool {
+    let name = ColumnName::new(shape.name);
     table.columns.iter().any(|c| {
-        c.name == shape.name
+        c.name == name
             && is_text(c)
             && match shape.nullability {
                 Nullability::Any => true,
@@ -92,6 +96,7 @@ mod tests {
     use super::*;
 
     fn find_column<'a>(columns: &'a mut [RawColumn], name: &str) -> &'a mut RawColumn {
+        let name = ColumnName::new(name);
         columns.iter_mut().find(|c| c.name == name).unwrap()
     }
 
@@ -187,17 +192,33 @@ mod tests {
     }
 
     #[test]
-    fn column_names_are_case_sensitive() {
+    fn column_names_ignore_ascii_case() {
         let mut columns = choice_columns();
-        find_column(&mut columns, "label").name = "Label".into();
+        find_column(&mut columns, "id").name = ColumnName::new("Id");
+        find_column(&mut columns, "label").name = ColumnName::new("Label");
         let classified = ClassifiedTables::new(RawTables(vec![table("t", columns, Vec::new())]));
-        assert!(classified.choices.is_empty());
+        assert_eq!(choice_names(&classified), ["t"]);
+    }
+
+    #[test]
+    fn note_with_mixed_case_fixed_columns_has_no_extra_properties() {
+        let columns = vec![
+            column("ID", "TEXT", true, 1),
+            column("Title", "TEXT", false, 0),
+            column("BODY", "TEXT", true, 0),
+            column("Created_At", "TEXT", true, 0),
+            column("Updated_At", "TEXT", true, 0),
+        ];
+        let classified = ClassifiedTables::new(RawTables(vec![table("t", columns, Vec::new())]));
+        assert_eq!(note_names(&classified), ["t"]);
+        assert!(classified.notes[0].properties.is_empty());
     }
 
     #[test]
     fn note_missing_required_column_is_rejected() {
         for name in ["title", "body", "created_at", "updated_at"] {
             let mut columns = note_columns();
+            let name = ColumnName::new(name);
             columns.retain(|c| c.name != name);
             let classified =
                 ClassifiedTables::new(RawTables(vec![table("t", columns, Vec::new())]));
