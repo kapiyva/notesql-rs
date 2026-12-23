@@ -1,4 +1,5 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FormattedText<T> {
     Valid(T),
     /// 保存されていた値の文字列。数値は文字列にしたもの、BLOB は不正なバイトを U+FFFD にした UTF-8

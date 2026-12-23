@@ -37,8 +37,8 @@ fn ts(text: &str) -> FormattedText<Timestamp> {
 
 fn raw<T>(text: &FormattedText<T>) -> Option<&str> {
     match text {
-        FormattedText::Valid(_) => None,
         FormattedText::Malformed { raw, .. } => Some(raw),
+        _ => None,
     }
 }
 

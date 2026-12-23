@@ -26,6 +26,7 @@ impl Property {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PropertyValue {
     Scalar(Option<Scalar>),
     Choice(Option<ChoiceId>),
@@ -65,6 +66,7 @@ impl PropertyValue {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Scalar {
     Timestamp(FormattedText<Timestamp>),
     Date(FormattedText<Date>),

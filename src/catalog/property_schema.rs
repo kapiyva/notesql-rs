@@ -21,6 +21,7 @@ impl PropertySchema {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PropertyKind {
     Scalar(ScalarType),
     Choice {
@@ -50,6 +51,7 @@ impl PropertyKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cardinality {
     Single,
     Multiple(OwnerColumn),
