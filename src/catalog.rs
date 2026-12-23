@@ -1,12 +1,8 @@
 mod classified_tables;
-mod column_shape;
-mod junction_table;
 mod name;
 mod note_schema;
-mod note_table;
 mod property_schema;
 mod raw_table;
-mod reference_column;
 mod scalar_type;
 
 pub use name::{ColumnName, PropertyName, TableName};

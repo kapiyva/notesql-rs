@@ -1,5 +1,7 @@
-use super::raw_table::RawColumn;
-use super::{Cardinality, ColumnName, PropertyKind, PropertyName, PropertySchema, TableName};
+use crate::catalog::raw_table::RawColumn;
+use crate::catalog::{
+    Cardinality, ColumnName, PropertyKind, PropertyName, PropertySchema, TableName,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReferenceColumn {
@@ -65,10 +67,10 @@ pub(super) fn find_reference_target(
 
 #[cfg(test)]
 mod tests {
-    use super::super::raw_table::RawTable;
-    use super::super::raw_table::test_support::{choice, foreign_key, note};
     use super::*;
     use crate::catalog::OwnerColumn;
+    use crate::catalog::raw_table::RawTable;
+    use crate::catalog::raw_table::test_support::{choice, foreign_key, note};
 
     fn note_target(name: &str) -> ReferenceTarget {
         ReferenceTarget::Note(TableName::new(name))

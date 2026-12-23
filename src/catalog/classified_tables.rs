@@ -1,8 +1,14 @@
-use super::column_shape::{ColumnShape, Nullability};
-use super::junction_table::JunctionTable;
-use super::note_table::NoteTable;
+mod column_shape;
+mod junction_table;
+mod note_table;
+mod reference_column;
+
+pub(super) use junction_table::JunctionTable;
+pub(super) use note_table::NoteTable;
+
+use self::column_shape::{ColumnShape, Nullability};
+use self::reference_column::ReferenceTarget;
 use super::raw_table::{RawColumn, RawTable, RawTables};
-use super::reference_column::ReferenceTarget;
 use super::{ColumnName, TableName};
 
 const NOTE_COLUMNS: &[ColumnShape] = &[
@@ -49,7 +55,7 @@ impl ClassifiedTables {
     }
 }
 
-pub(super) fn is_required_note_column(name: &ColumnName) -> bool {
+fn is_required_note_column(name: &ColumnName) -> bool {
     *name == ColumnName::new("id")
         || NOTE_COLUMNS
             .iter()
@@ -90,10 +96,10 @@ fn is_text(column: &RawColumn) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::raw_table::test_support::{
+    use super::*;
+    use crate::catalog::raw_table::test_support::{
         choice, choice_columns, column, junction, note, note_columns, other_table, table,
     };
-    use super::*;
 
     fn find_column<'a>(columns: &'a mut [RawColumn], name: &str) -> &'a mut RawColumn {
         let name = ColumnName::new(name);
