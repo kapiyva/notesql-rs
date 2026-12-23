@@ -1,15 +1,13 @@
 mod classified_tables;
 mod name;
 mod note_schema;
-mod property_schema;
 mod raw_table;
-mod scalar_type;
 
 pub use name::{ColumnName, PropertyName, TableName};
-pub use note_schema::NoteSchema;
-pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
+pub use note_schema::{
+    Cardinality, NoteSchema, OwnerColumn, PropertyKind, PropertySchema, ScalarType,
+};
 pub(crate) use raw_table::RawTables;
-pub use scalar_type::ScalarType;
 
 use self::classified_tables::ClassifiedTables;
 

@@ -1,5 +1,11 @@
+mod property_schema;
+mod scalar_type;
+
+pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
+pub use scalar_type::ScalarType;
+
+use super::TableName;
 use super::classified_tables::{JunctionTable, NoteTable};
-use super::{PropertySchema, TableName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteSchema {
