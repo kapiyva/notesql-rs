@@ -55,7 +55,7 @@ impl ClassifiedTables {
     }
 }
 
-fn is_required_note_column(name: &ColumnName) -> bool {
+pub(super) fn is_required_note_column(name: &ColumnName) -> bool {
     *name == ColumnName::new("id")
         || NOTE_COLUMNS
             .iter()
