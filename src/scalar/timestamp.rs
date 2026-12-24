@@ -10,7 +10,6 @@ pub enum TimestampError {
 pub struct Timestamp(String);
 
 impl Timestamp {
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) const NOW_SQL: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
     /// 規約4の書式 `YYYY-MM-DDTHH:MM:SSZ`(UTC・秒まで)だけを受け付ける。

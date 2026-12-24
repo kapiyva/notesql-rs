@@ -113,7 +113,6 @@ pub(crate) fn select_one(
     Ok(select_notes(conn, schema, Some(id))?.pop())
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn insert(
     conn: &Connection,
     id: &NoteId,

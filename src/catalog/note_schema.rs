@@ -39,7 +39,6 @@ impl NoteSchema {
         self.properties.iter().find(|p| p.name() == name)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn differing_properties<'a>(
         names: impl Iterator<Item = &'a PropertyName>,
         left: &Self,
@@ -54,7 +53,6 @@ impl NoteSchema {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 fn kind_of<'a>(schema: &'a NoteSchema, name: &PropertyName) -> Option<&'a PropertyKind> {
     schema.find_property(name).map(PropertySchema::kind)
 }

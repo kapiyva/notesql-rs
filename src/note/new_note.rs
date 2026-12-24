@@ -52,7 +52,6 @@ impl NewNote {
         Ok(self)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn schema(&self) -> &NoteSchema {
         &self.schema
     }

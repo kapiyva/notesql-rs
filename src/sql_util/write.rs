@@ -5,16 +5,13 @@ use std::collections::BTreeMap;
 use super::{parameter_name, quote_identifier};
 use crate::error::InternalSqliteError;
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) struct ColumnValues(BTreeMap<String, ColumnValue>);
 
-#[cfg_attr(not(test), expect(dead_code))]
 enum ColumnValue {
     Value(SqlValue),
     Expression(&'static str),
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 impl ColumnValues {
     pub(crate) fn new() -> Self {
         Self(BTreeMap::new())
@@ -46,7 +43,6 @@ impl ColumnValues {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 impl ColumnValue {
     fn sql_expression(&self, column: &str) -> String {
         match self {

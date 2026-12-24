@@ -10,7 +10,6 @@ pub(crate) fn quote_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn parameter_name(column: &str) -> String {
     let hex: String = column.bytes().map(|byte| format!("{byte:02x}")).collect();
     format!(":p_{hex}")

@@ -1,6 +1,7 @@
 use super::{Database, connection};
+use crate::catalog::{NoteSchema, PropertyName, TableName};
 use crate::error::{InternalSqliteError, SqliteError};
-use crate::note::{self, Note, NoteId};
+use crate::note::{self, NewNote, Note, NoteId};
 
 impl Database {
     pub fn note(&self, table: &str, id: &NoteId) -> Result<Option<Note>, GetNoteError> {
@@ -18,6 +19,28 @@ impl Database {
             .find_note_schema(table)
             .ok_or_else(|| GetNotesError::NotNoteTable(table.to_owned()))?;
         connection::with_savepoint(&self.conn, || Ok(note::select_all(&self.conn, schema)?))
+    }
+
+    /// title が None のときは NULL を書き、カラムの DEFAULT は使わない
+    pub fn create_note(&self, new: &NewNote) -> Result<Note, CreateNoteError> {
+        let catalog = self.current_catalog()?;
+        let table = new.schema().table();
+        let schema = catalog
+            .find_note_schema(table.as_str())
+            .ok_or_else(|| CreateNoteError::NotNoteTable(table.clone()))?;
+        // new を作ったあとに、スキーマが変わっていないかを確認する
+        {
+            let changed =
+                NoteSchema::differing_properties(new.properties().keys(), new.schema(), schema);
+            if !changed.is_empty() {
+                return Err(CreateNoteError::SchemaChanged(changed));
+            }
+        }
+        let id = NoteId::new(self.new_uuid()?);
+        connection::with_savepoint(&self.conn, || {
+            note::insert(&self.conn, &id, new)?;
+            note::select_one(&self.conn, schema, &id)?.ok_or(CreateNoteError::NotStored)
+        })
     }
 }
 
@@ -49,6 +72,30 @@ impl From<InternalSqliteError> for GetNotesError {
     fn from(err: InternalSqliteError) -> Self {
         Self::Sqlite(err.into())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CreateNoteError {
+    #[error("{0} is not a note table")]
+    NotNoteTable(TableName),
+    #[error("properties changed since the input was made: {}", join_names(.0))]
+    SchemaChanged(Vec<PropertyName>),
+    #[error("the written note could not be read back")]
+    NotStored,
+    #[error(transparent)]
+    Sqlite(SqliteError),
+}
+
+impl From<InternalSqliteError> for CreateNoteError {
+    fn from(err: InternalSqliteError) -> Self {
+        Self::Sqlite(err.into())
+    }
+}
+
+fn join_names(names: &[PropertyName]) -> String {
+    let names: Vec<&str> = names.iter().map(PropertyName::as_str).collect();
+    names.join(", ")
 }
 
 #[cfg(test)]
