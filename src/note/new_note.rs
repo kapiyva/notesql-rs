@@ -57,17 +57,14 @@ impl NewNote {
         &self.schema
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn title(&self) -> Option<&Title> {
         self.title.as_ref()
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn body(&self) -> &Body {
         &self.body
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn properties(&self) -> &HashMap<PropertyName, PropertyValue> {
         &self.properties
     }

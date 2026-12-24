@@ -102,7 +102,6 @@ impl PropertyValue {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn to_column_value(&self) -> Option<SqlValue> {
         let optional_text = |id: Option<&str>| id.map_or(SqlValue::Null, text_value);
         match self {
@@ -245,7 +244,6 @@ impl Scalar {
         )
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     fn to_sql(&self) -> SqlValue {
         match self {
             Self::Timestamp(FormattedText::Valid(value)) => text_value(value.as_str()),
@@ -299,7 +297,6 @@ fn number_from_text(text: &str) -> Option<Number> {
     Number::real(real).ok()
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 fn text_value(text: &str) -> SqlValue {
     SqlValue::Text(text.to_owned())
 }

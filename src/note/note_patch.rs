@@ -77,17 +77,14 @@ impl NotePatch {
         &self.schema
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn title_change(&self) -> Option<Option<&Title>> {
         self.title.as_ref().map(Option::as_ref)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn body_change(&self) -> Option<&Body> {
         self.body.as_ref()
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn properties(&self) -> &HashMap<PropertyName, PropertyValue> {
         &self.properties
     }
