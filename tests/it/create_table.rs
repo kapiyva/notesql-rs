@@ -4,11 +4,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use notesql::catalog::{
-    Cardinality, NewProperty, NewRelations, NoteSchema, PropertyKind, PropertyName, TableName,
-};
 use notesql::note::{NewNote, NotePatch, PropertyValue};
 use notesql::scalar::{FormattedText, Timestamp};
+use notesql::schema::{
+    Cardinality, NewProperty, NewRelations, NoteSchema, PropertyKind, PropertyName, TableName,
+};
 use notesql::{
     AddPropertyError, CreateChoiceTableError, CreateNoteTableError, Database, SqliteError,
 };

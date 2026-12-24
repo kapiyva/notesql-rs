@@ -1,7 +1,7 @@
 use super::{Database, connection};
-use crate::catalog::{NoteSchema, PropertyName, TableName};
 use crate::error::{InternalSqliteError, SqliteError, SqliteErrorKind};
 use crate::note::{self, NewNote, Note, NoteId, NotePatch};
+use crate::schema::{NoteSchema, PropertyName, TableName};
 
 impl Database {
     pub fn note(&self, table: &str, id: &NoteId) -> Result<Option<Note>, GetNoteError> {

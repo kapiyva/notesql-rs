@@ -68,9 +68,9 @@ fn without_ambiguous_names(properties: Vec<PropertySchema>) -> Vec<PropertySchem
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::classified_tables::ClassifiedTables;
-    use crate::catalog::raw_table::test_support::{choice, foreign_key, junction, note, summary};
-    use crate::catalog::raw_table::{RawTable, RawTables};
+    use crate::schema::classified_tables::ClassifiedTables;
+    use crate::schema::raw_table::test_support::{choice, foreign_key, junction, note, summary};
+    use crate::schema::raw_table::{RawTable, RawTables};
 
     fn build(tables: Vec<RawTable>) -> Vec<NoteSchema> {
         let tables = ClassifiedTables::new(RawTables(tables));
@@ -185,7 +185,7 @@ mod tests {
     fn schema_of(sql: &str) -> NoteSchema {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(sql).unwrap();
-        let catalog = crate::catalog::Catalog::parse(RawTables::read(&conn).unwrap());
+        let catalog = crate::schema::Catalog::parse(RawTables::read(&conn).unwrap());
         catalog.find_note_schema("task").unwrap().clone()
     }
 

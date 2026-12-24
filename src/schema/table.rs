@@ -124,7 +124,7 @@ fn create_junction_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::{Catalog, NewProperty, NewRelations, RawTables};
+    use crate::schema::{Catalog, NewProperty, NewRelations, RawTables};
 
     fn table(name: &str) -> TableName {
         TableName::new(name)

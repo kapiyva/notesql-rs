@@ -3,9 +3,9 @@ use std::collections::HashSet;
 
 use super::NoteId;
 use super::property_input::PropertyInput;
-use crate::catalog::{Cardinality, PropertyKind, PropertyName, PropertySchema, ScalarType};
 use crate::choice::ChoiceId;
 use crate::scalar::{Date, FormattedText, Number, Timestamp};
+use crate::schema::{Cardinality, PropertyKind, PropertyName, PropertySchema, ScalarType};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Property {
@@ -332,7 +332,7 @@ pub enum ClearPropertyError {
 mod tests {
     use super::super::test_support::{name, schema};
     use super::*;
-    use crate::catalog::{ColumnName, OwnerColumn, TableName};
+    use crate::schema::{ColumnName, OwnerColumn, TableName};
 
     fn text(value: &str) -> SqlValue {
         SqlValue::Text(value.to_owned())

@@ -6,8 +6,8 @@ pub use label::Label;
 
 use rusqlite::{Connection, OptionalExtension, Row};
 
-use crate::catalog::TableName;
 use crate::error::InternalSqliteError;
+use crate::schema::TableName;
 use crate::sql_util::{self, ColumnValues, quote_identifier};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

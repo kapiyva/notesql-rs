@@ -4,12 +4,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use notesql::catalog::{PropertyName, TableName};
 use notesql::choice::ChoiceId;
 use notesql::note::{
     NewNote, Note, NoteId, NotePatch, PropertyValue, Scalar, SetPropertyError, Title,
 };
 use notesql::scalar::{Date, FormattedText, Number, Timestamp};
+use notesql::schema::{PropertyName, TableName};
 use notesql::{CreateNoteError, Database, DeleteNoteError, SqliteErrorKind, UpdateNoteError};
 
 use super::support::{self, apply as apply_all, choices, relations, value_of};

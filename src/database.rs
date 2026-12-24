@@ -15,8 +15,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use self::connection::OpenMode;
-use crate::catalog::{Catalog, RawTables};
 use crate::error::{InternalSqliteError, SqliteError};
+use crate::schema::{Catalog, RawTables};
 
 pub struct Database {
     conn: Connection,

@@ -1,7 +1,7 @@
 use super::{Database, connection};
-use crate::catalog::table;
-use crate::catalog::{Catalog, NewProperty, NoteSchema, PropertyName, PropertySchema, TableName};
 use crate::error::{InternalSqliteError, SqliteError};
+use crate::schema::table;
+use crate::schema::{Catalog, NewProperty, NoteSchema, PropertyName, PropertySchema, TableName};
 
 impl Database {
     pub fn create_choice_table(&self, name: &str) -> Result<TableName, CreateChoiceTableError> {
