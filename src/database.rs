@@ -3,7 +3,7 @@ mod connection;
 mod note;
 
 pub use self::choice::{CreateChoiceError, DeleteChoiceError, GetChoicesError, RenameChoiceError};
-pub use self::note::{CreateNoteError, GetNoteError, GetNotesError};
+pub use self::note::{CreateNoteError, GetNoteError, GetNotesError, UpdateNoteError};
 
 use rusqlite::Connection;
 use std::cell::RefCell;

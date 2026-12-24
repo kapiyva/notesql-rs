@@ -129,7 +129,6 @@ pub(crate) fn insert(
     write_junctions(conn, new.schema(), id, new.properties())
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn update(
     conn: &Connection,
     id: &NoteId,

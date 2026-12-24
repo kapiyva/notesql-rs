@@ -9,6 +9,6 @@ mod sql_util;
 
 pub use database::{
     CreateChoiceError, CreateNoteError, Database, DeleteChoiceError, GetCatalogError,
-    GetChoicesError, GetNoteError, GetNotesError, OpenError, RenameChoiceError,
+    GetChoicesError, GetNoteError, GetNotesError, OpenError, RenameChoiceError, UpdateNoteError,
 };
 pub use error::{SqliteError, SqliteErrorKind};

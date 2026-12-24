@@ -1,7 +1,7 @@
 use super::{Database, connection};
 use crate::catalog::{NoteSchema, PropertyName, TableName};
 use crate::error::{InternalSqliteError, SqliteError};
-use crate::note::{self, NewNote, Note, NoteId};
+use crate::note::{self, NewNote, Note, NoteId, NotePatch};
 
 impl Database {
     pub fn note(&self, table: &str, id: &NoteId) -> Result<Option<Note>, GetNoteError> {
@@ -40,6 +40,36 @@ impl Database {
         connection::with_savepoint(&self.conn, || {
             note::insert(&self.conn, &id, new)?;
             note::select_one(&self.conn, schema, &id)?.ok_or(CreateNoteError::NotStored)
+        })
+    }
+
+    /// 空の patch では何も書かず、updated_at も進まない
+    pub fn update_note(&self, id: &NoteId, patch: &NotePatch) -> Result<Note, UpdateNoteError> {
+        let catalog = self.current_catalog()?;
+        let table = patch.schema().table();
+        let schema = catalog
+            .find_note_schema(table.as_str())
+            .ok_or_else(|| UpdateNoteError::NotNoteTable(table.clone()))?;
+        // patch を作ったあとに、スキーマが変わっていないかを確認する
+        {
+            let changed =
+                NoteSchema::differing_properties(patch.properties().keys(), patch.schema(), schema);
+            if !changed.is_empty() {
+                return Err(UpdateNoteError::SchemaChanged(changed));
+            }
+        }
+        connection::with_savepoint(&self.conn, || {
+            let not_found = || UpdateNoteError::NoteNotFound(id.clone());
+            if patch.is_empty() {
+                return note::select_one(&self.conn, schema, id)?.ok_or_else(not_found);
+            }
+            // 書き込みより先に読むと、ほかの接続の書き込みが終わるのを待たずに SQLITE_BUSY になる
+            let updated = note::update(&self.conn, id, patch)?;
+            match (updated, note::select_one(&self.conn, schema, id)?) {
+                (0, None) => Err(not_found()),
+                (0, Some(_)) | (_, None) => Err(UpdateNoteError::NotStored),
+                (_, Some(note)) => Ok(note),
+            }
         })
     }
 }
@@ -88,6 +118,27 @@ pub enum CreateNoteError {
 }
 
 impl From<InternalSqliteError> for CreateNoteError {
+    fn from(err: InternalSqliteError) -> Self {
+        Self::Sqlite(err.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum UpdateNoteError {
+    #[error("{0} is not a note table")]
+    NotNoteTable(TableName),
+    #[error("properties changed since the input was made: {}", join_names(.0))]
+    SchemaChanged(Vec<PropertyName>),
+    #[error("note {0} not found")]
+    NoteNotFound(NoteId),
+    #[error("the written note could not be read back")]
+    NotStored,
+    #[error(transparent)]
+    Sqlite(SqliteError),
+}
+
+impl From<InternalSqliteError> for UpdateNoteError {
     fn from(err: InternalSqliteError) -> Self {
         Self::Sqlite(err.into())
     }

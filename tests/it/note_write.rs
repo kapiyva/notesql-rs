@@ -1,11 +1,16 @@
 use rusqlite::Connection;
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use notesql::catalog::{PropertyName, TableName};
 use notesql::choice::ChoiceId;
-use notesql::note::{NewNote, Note, NoteId, PropertyValue, Scalar, SetPropertyError, Title};
+use notesql::note::{
+    NewNote, Note, NoteId, NotePatch, PropertyValue, Scalar, SetPropertyError, Title,
+};
 use notesql::scalar::{Date, FormattedText, Number, Timestamp};
-use notesql::{CreateNoteError, Database, SqliteErrorKind};
+use notesql::{CreateNoteError, Database, SqliteErrorKind, UpdateNoteError};
 
 use super::support::{self, apply as apply_all, choices, relations, value_of};
 
@@ -564,4 +569,513 @@ fn a_create_ignored_by_a_trigger_is_not_stored() {
     let new = new_note(&db, "task", None, "");
     assert_eq!(db.create_note(&new), Err(CreateNoteError::NotStored));
     assert_eq!(count(&path, "task"), 1);
+}
+
+const OLD: &str = "2000-01-01T00:00:00Z";
+
+const UPDATE_SETUP: &str = "
+    ALTER TABLE task_tag ADD COLUMN extra TEXT;
+    UPDATE task SET updated_at = '2000-01-01T00:00:00Z';
+    INSERT INTO task VALUES ('n1', 'T1', 'B1', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z',
+        NULL, NULL, 'm1', NULL, NULL, 'open', NULL);
+    INSERT INTO task VALUES ('n2', 'T2', 'B2', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z',
+        NULL, NULL, 'm2', NULL, NULL, NULL, NULL);
+    INSERT INTO task_tag VALUES ('n1', 'a', 'x'), ('n1', 'b', 'y'), ('n2', 'a', 'z');";
+
+fn open_for_update(name: &str) -> (Database, std::path::PathBuf) {
+    open_with(name, &[ALL_KINDS, UPDATE_SETUP])
+}
+
+fn patch(db: &Database, table: &str) -> NotePatch {
+    let catalog = db.catalog().unwrap();
+    NotePatch::new(catalog.find_note_schema(table).unwrap())
+}
+
+fn n(id: &str) -> NoteId {
+    NoteId::new(id)
+}
+
+fn updated_at(path: &Path, id: &str) -> String {
+    query(
+        path,
+        &format!("SELECT updated_at FROM task WHERE id = '{id}'"),
+    )
+}
+
+fn dump(path: &Path) -> Vec<String> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT 'task ' || quote(id) || quote(title) || quote(body) || quote(updated_at)
+                 || quote(memo) || quote(state) FROM task
+             UNION ALL SELECT 'tag ' || quote(task) || quote(tag) || quote(extra) FROM task_tag
+             UNION ALL SELECT 'link ' || quote(task) || quote(related) FROM task_link
+             ORDER BY 1",
+        )
+        .unwrap();
+    stmt.query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn tag_rows(path: &Path, id: &str) -> Vec<(String, Option<String>)> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT tag, extra FROM task_tag WHERE task = ?1 ORDER BY tag")
+        .unwrap();
+    stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn omitted_values_do_not_change() {
+    let (db, path) = open_for_update("keeps");
+    let note = db
+        .update_note(&n("n1"), &patch(&db, "task").body("new body"))
+        .unwrap();
+    assert_eq!(note.body().as_str(), "new body");
+    assert_eq!(note.title().map(Title::as_str), Some("T1"));
+    assert_eq!(
+        value_of(&note, "memo"),
+        PropertyValue::Scalar(Some(Scalar::Text("m1".into())))
+    );
+    assert_eq!(
+        value_of(&note, "state"),
+        PropertyValue::Choice(Some(ChoiceId::new("open")))
+    );
+    assert_eq!(value_of(&note, "tag"), choices(&["a", "b"]));
+    assert_ne!(updated_at(&path, "n1"), OLD);
+    assert_eq!(updated_at(&path, "n2"), OLD);
+}
+
+#[test]
+fn every_kind_of_property_can_be_updated_from_strings_only() {
+    let (db, _) = open_for_update("strings");
+    let patch = patch(&db, "task")
+        .set("due_at", "2026-12-24T09:00:00Z")
+        .unwrap()
+        .set("due_date", "2026-12-24")
+        .unwrap()
+        .set("memo", "new")
+        .unwrap()
+        .set("score", "7")
+        .unwrap()
+        .set("state", "open")
+        .unwrap()
+        .set("parent", "n2")
+        .unwrap()
+        .set("tag", vec!["b"])
+        .unwrap()
+        .set("related", vec!["n2"])
+        .unwrap();
+    let note = db.update_note(&n("n1"), &patch).unwrap();
+    assert_eq!(
+        value_of(&note, "memo"),
+        PropertyValue::Scalar(Some(Scalar::Text("new".into())))
+    );
+    assert_eq!(
+        value_of(&note, "score"),
+        PropertyValue::Scalar(Some(Scalar::Number(Number::real(7.0).unwrap())))
+    );
+    assert_eq!(
+        value_of(&note, "parent"),
+        PropertyValue::Relation(Some(n("n2")))
+    );
+    assert_eq!(value_of(&note, "tag"), choices(&["b"]));
+    assert_eq!(
+        value_of(&note, "related"),
+        PropertyValue::Relations(vec![n("n2")])
+    );
+}
+
+#[test]
+fn update_a_value_read_from_a_note_can_be_set_back_as_it_is() {
+    let (db, _) = open_for_update("round_trip_update");
+    let source = db.note("task", &n("n1")).unwrap().unwrap();
+    let mut patch = patch(&db, "task");
+    for property in source.properties() {
+        patch = patch
+            .set(property.name().as_str(), property.value().clone())
+            .unwrap();
+    }
+    let copy = db.update_note(&n("n2"), &patch).unwrap();
+    let values = |note: &Note| -> Vec<PropertyValue> {
+        note.properties()
+            .iter()
+            .map(|p| p.value().clone())
+            .collect()
+    };
+    assert_eq!(values(&copy), values(&source));
+}
+
+#[test]
+fn title_can_be_set_and_cleared() {
+    let (db, _) = open_for_update("title");
+    let note = db
+        .update_note(&n("n1"), &patch(&db, "task").title("renamed"))
+        .unwrap();
+    assert_eq!(note.title().map(Title::as_str), Some("renamed"));
+    let note = db
+        .update_note(&n("n1"), &patch(&db, "task").clear_title())
+        .unwrap();
+    assert_eq!(note.title(), None);
+}
+
+#[test]
+fn cleared_properties_become_null_or_empty() {
+    let (db, path) = open_for_update("clear");
+    let patch = patch(&db, "task")
+        .clear("memo")
+        .unwrap()
+        .clear("state")
+        .unwrap()
+        .clear("tag")
+        .unwrap();
+    let note = db.update_note(&n("n1"), &patch).unwrap();
+    assert_eq!(value_of(&note, "memo"), PropertyValue::Scalar(None));
+    assert_eq!(value_of(&note, "state"), PropertyValue::Choice(None));
+    assert_eq!(value_of(&note, "tag"), PropertyValue::Choices(vec![]));
+    assert!(tag_rows(&path, "n1").is_empty());
+    assert_eq!(tag_rows(&path, "n2").len(), 1);
+}
+
+#[test]
+fn a_junction_update_keeps_the_extra_columns_of_remaining_rows() {
+    let (db, path) = open_for_update("diff");
+    let patch = patch(&db, "task").set("tag", vec!["b"]).unwrap();
+    let note = db.update_note(&n("n1"), &patch).unwrap();
+    assert_eq!(value_of(&note, "tag"), choices(&["b"]));
+    assert_eq!(
+        tag_rows(&path, "n1"),
+        [("b".to_owned(), Some("y".to_owned()))]
+    );
+    assert_eq!(
+        tag_rows(&path, "n2"),
+        [("a".to_owned(), Some("z".to_owned()))]
+    );
+}
+
+#[test]
+fn updating_only_a_junction_advances_updated_at() {
+    let (db, path) = open_for_update("junction_time");
+    let patch = patch(&db, "task").set("tag", vec!["a"]).unwrap();
+    let note = db.update_note(&n("n1"), &patch).unwrap();
+    assert_ne!(updated_at(&path, "n1"), OLD);
+    assert!(matches!(note.updated_at(), FormattedText::Valid(_)));
+    assert_eq!(
+        note.updated_at(),
+        &FormattedText::Valid(Timestamp::new(updated_at(&path, "n1")).unwrap())
+    );
+}
+
+#[test]
+fn an_empty_patch_writes_nothing_and_returns_the_note() {
+    let (db, path) = open_for_update("empty");
+    let before = dump(&path);
+    let note = db.update_note(&n("n1"), &patch(&db, "task")).unwrap();
+    assert_eq!(dump(&path), before);
+    assert_eq!(note.id(), &n("n1"));
+    assert_eq!(updated_at(&path, "n1"), OLD);
+}
+
+#[test]
+fn the_stored_spelling_of_the_id_is_used_for_the_junction() {
+    let setup = "
+        CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE, title TEXT,
+            body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+            tag TEXT NOT NULL REFERENCES tag(id));
+        INSERT INTO tag VALUES ('a', 'A'), ('b', 'B');
+        INSERT INTO task VALUES ('Abc', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z');
+        INSERT INTO task_tag VALUES ('Abc', 'a');";
+    let (db, path) = open_with("nocase", &[setup]);
+    let patch = patch(&db, "task").set("tag", vec!["a", "b"]).unwrap();
+    let note = db.update_note(&n("abc"), &patch).unwrap();
+    assert_eq!(note.id(), &n("Abc"));
+    assert_eq!(value_of(&note, "tag"), choices(&["a", "b"]));
+    assert_eq!(count(&path, "task_tag"), 2);
+    let owners: i64 = query(&path, "SELECT count(*) FROM task_tag WHERE task = 'Abc'");
+    assert_eq!(owners, 2);
+}
+
+#[test]
+fn the_later_property_in_schema_order_wins_for_a_link_to_itself() {
+    let (db, path) = open_for_update("self_link");
+    let me = || vec!["n1"];
+
+    let first = patch(&db, "task")
+        .set("related", me())
+        .unwrap()
+        .clear("task")
+        .unwrap();
+    let note = db.update_note(&n("n1"), &first).unwrap();
+    assert_eq!(value_of(&note, "related"), PropertyValue::Relations(vec![]));
+    assert_eq!(value_of(&note, "task"), PropertyValue::Relations(vec![]));
+    assert_eq!(count(&path, "task_link"), 0);
+
+    let second = patch(&db, "task")
+        .set("task", me())
+        .unwrap()
+        .clear("related")
+        .unwrap();
+    let note = db.update_note(&n("n1"), &second).unwrap();
+    assert_eq!(
+        value_of(&note, "task"),
+        PropertyValue::Relations(vec![n("n1")])
+    );
+    assert_eq!(
+        value_of(&note, "related"),
+        PropertyValue::Relations(vec![n("n1")])
+    );
+    assert_eq!(count(&path, "task_link"), 1);
+}
+
+#[test]
+fn invalid_inputs_are_rejected_when_set_and_nothing_changes() {
+    let (db, path) = open_for_update("errors");
+    let before = dump(&path);
+    let name = |n: &str| PropertyName::new(n);
+    let patch = || patch(&db, "task").body("x");
+    assert_eq!(
+        patch().set("nothing", "x").unwrap_err(),
+        SetPropertyError::UnknownProperty(name("nothing"))
+    );
+    assert_eq!(
+        patch()
+            .set("memo", scalar(Scalar::Number(Number::integer(1))))
+            .unwrap_err(),
+        SetPropertyError::MismatchedValue(name("memo"))
+    );
+    assert_eq!(
+        patch().set("due_at", "tomorrow").unwrap_err(),
+        SetPropertyError::InvalidText(name("due_at"))
+    );
+    assert_eq!(
+        patch().set("tag", vec!["a", "a"]).unwrap_err(),
+        SetPropertyError::DuplicateValue(name("tag"))
+    );
+    assert!(patch().clear("nothing").is_err());
+    assert_eq!(dump(&path), before);
+}
+
+#[test]
+fn a_missing_note_is_reported_and_nothing_changes() {
+    let (db, path) = open_for_update("not_found");
+    let before = dump(&path);
+    assert_eq!(
+        db.update_note(&n("none"), &patch(&db, "task").body("x")),
+        Err(UpdateNoteError::NoteNotFound(n("none")))
+    );
+    assert_eq!(
+        db.update_note(&n("none"), &patch(&db, "task")),
+        Err(UpdateNoteError::NoteNotFound(n("none")))
+    );
+    assert_eq!(dump(&path), before);
+}
+
+#[test]
+fn a_missing_note_with_a_multiple_property_writes_no_junction_rows() {
+    let (db, path) = open_for_update("not_found_junction");
+    let before = count(&path, "task_tag");
+    let patch = patch(&db, "task").set("tag", vec!["a", "b"]).unwrap();
+    assert_eq!(
+        db.update_note(&n("none"), &patch),
+        Err(UpdateNoteError::NoteNotFound(n("none")))
+    );
+    assert_eq!(count(&path, "task_tag"), before);
+}
+
+#[test]
+fn update_a_used_property_that_changed_after_the_input_was_made_is_a_schema_change() {
+    let (db, path) = open_for_update("schema_changed");
+    let patch = patch(&db, "task")
+        .body("x")
+        .set("tag", vec!["a"])
+        .unwrap()
+        .set("memo", "y")
+        .unwrap();
+    apply(&path, "ALTER TABLE task DROP COLUMN memo;");
+    assert_eq!(
+        db.update_note(&n("n1"), &patch),
+        Err(UpdateNoteError::SchemaChanged(vec![PropertyName::new(
+            "memo"
+        )]))
+    );
+    let body: String = query(&path, "SELECT body FROM task WHERE id = 'n1'");
+    assert_eq!(body, "B1");
+    assert_eq!(tag_rows(&path, "n1").len(), 2);
+    assert_eq!(updated_at(&path, "n1"), OLD);
+}
+
+#[test]
+fn update_reports_every_changed_property() {
+    let (db, path) = open_for_update("changed_both_update");
+    let patch = patch(&db, "task")
+        .set("state", "x")
+        .unwrap()
+        .set("memo", "y")
+        .unwrap();
+    apply(
+        &path,
+        "ALTER TABLE task DROP COLUMN memo; ALTER TABLE task DROP COLUMN state;",
+    );
+    assert_eq!(
+        db.update_note(&n("n1"), &patch),
+        Err(UpdateNoteError::SchemaChanged(vec![
+            PropertyName::new("memo"),
+            PropertyName::new("state")
+        ]))
+    );
+}
+
+#[test]
+fn update_unused_properties_added_or_dropped_after_the_input_was_made_do_not_matter() {
+    let (db, path) = open_for_update("added_update");
+    let patch = patch(&db, "task").set("memo", "x").unwrap();
+    apply(&path, CHANGE_UNUSED);
+    let note = db.update_note(&n("n1"), &patch).unwrap();
+    assert_eq!(value_of(&note, "memo"), scalar(Scalar::Text("x".into())));
+    assert_eq!(value_of(&note, "extra"), scalar(Scalar::Text("e".into())));
+}
+
+#[test]
+fn update_a_table_that_is_gone_after_the_input_was_made_is_not_a_note_table() {
+    let setup = "CREATE TABLE loner (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL);";
+    let (db, path) = open_with("gone_update", &[ALL_KINDS, UPDATE_SETUP, setup]);
+    let before = dump(&path);
+    let patch = patch(&db, "loner").body("x");
+    apply(&path, "DROP TABLE loner;");
+    assert_eq!(
+        db.update_note(&n("n1"), &patch),
+        Err(UpdateNoteError::NotNoteTable(TableName::new("loner")))
+    );
+    assert_eq!(dump(&path), before);
+}
+
+#[test]
+fn a_missing_choice_is_a_foreign_key_violation_and_rolls_everything_back() {
+    let (db, path) = open_for_update("fk");
+    let before = dump(&path);
+    let patches = [
+        patch(&db, "task")
+            .body("x")
+            .set("state", choice("nope"))
+            .unwrap(),
+        patch(&db, "task")
+            .body("x")
+            .set("tag", vec!["b", "nope"])
+            .unwrap(),
+    ];
+    for patch in patches {
+        let Err(UpdateNoteError::Sqlite(err)) = db.update_note(&n("n1"), &patch) else {
+            panic!("expected a sqlite error");
+        };
+        assert_eq!(err.kind(), &SqliteErrorKind::ForeignKeyViolation);
+        assert_eq!(dump(&path), before);
+    }
+}
+
+#[test]
+fn an_update_ignored_by_a_trigger_is_not_stored() {
+    let trigger = "CREATE TRIGGER ignore_update BEFORE UPDATE ON task
+        BEGIN SELECT RAISE(IGNORE); END;";
+    let (db, path) = open_with("ignored", &[ALL_KINDS, UPDATE_SETUP, trigger]);
+    let before = dump(&path);
+    let patch = patch(&db, "task").body("x").set("tag", vec!["a"]).unwrap();
+    assert_eq!(
+        db.update_note(&n("n1"), &patch),
+        Err(UpdateNoteError::NotStored)
+    );
+    assert_eq!(dump(&path), before);
+}
+
+#[test]
+fn a_column_conflict_clause_does_not_replace_another_note_on_update() {
+    let (db, path) = open_with("conflict_update", &[REPLACING_SLUG]);
+    let patch = patch(&db, "task").set("slug", "s1").unwrap();
+    let Err(UpdateNoteError::Sqlite(err)) = db.update_note(&n("n2"), &patch) else {
+        panic!("expected a sqlite error");
+    };
+    assert_eq!(err.kind(), &SqliteErrorKind::UniqueViolation);
+    assert_eq!(task_ids(&path), "n1,n2");
+}
+
+#[test]
+fn a_column_conflict_clause_does_not_replace_the_junction_row_of_another_note() {
+    let setup = "
+        CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+            tag TEXT NOT NULL UNIQUE ON CONFLICT REPLACE REFERENCES tag(id));
+        INSERT INTO tag VALUES ('a', 'A');
+        INSERT INTO task VALUES
+            ('n1', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z'),
+            ('n2', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z');
+        INSERT INTO task_tag VALUES ('n1', 'a');";
+    let (db, path) = open_with("conflict_junction", &[setup]);
+    let patch = patch(&db, "task").set("tag", ["a"]).unwrap();
+    let Err(UpdateNoteError::Sqlite(err)) = db.update_note(&n("n2"), &patch) else {
+        panic!("expected a sqlite error");
+    };
+    assert_eq!(err.kind(), &SqliteErrorKind::UniqueViolation);
+    assert_eq!(query::<String>(&path, "SELECT task FROM task_tag"), "n1");
+}
+
+#[test]
+fn ids_that_differ_only_in_case_are_distinct_in_a_nocase_junction_column() {
+    let setup = "
+        CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+            tag TEXT NOT NULL COLLATE NOCASE REFERENCES tag(id));
+        INSERT INTO tag VALUES ('a', 'lower'), ('A', 'upper');
+        INSERT INTO task VALUES ('n1', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z');
+        INSERT INTO task_tag VALUES ('n1', 'a');";
+    let (db, _) = open_with("nocase_target", &[setup]);
+    let both = patch(&db, "task").set("tag", ["a", "A"]).unwrap();
+    let note = db.update_note(&n("n1"), &both).unwrap();
+    assert_eq!(value_of(&note, "tag"), choices(&["A", "a"]));
+    let upper = patch(&db, "task").set("tag", ["A"]).unwrap();
+    let note = db.update_note(&n("n1"), &upper).unwrap();
+    assert_eq!(value_of(&note, "tag"), choices(&["A"]));
+}
+
+#[test]
+fn a_note_removed_by_a_trigger_after_the_update_is_not_stored() {
+    let trigger = "CREATE TRIGGER remove_updated AFTER UPDATE ON task
+        BEGIN DELETE FROM task WHERE id = NEW.id; END;";
+    let (db, path) = open_with("removed_update", &[ALL_KINDS, UPDATE_SETUP, trigger]);
+    let before = dump(&path);
+    let patch = patch(&db, "task").body("x");
+    assert_eq!(
+        db.update_note(&n("p1"), &patch),
+        Err(UpdateNoteError::NotStored)
+    );
+    assert_eq!(dump(&path), before);
+}
+
+#[test]
+fn update_waits_for_a_write_of_another_connection() {
+    let (db, path) = open_for_update("busy");
+    let patch = patch(&db, "task").body("x");
+    let (locked, wait_for_lock) = mpsc::channel();
+    let writer = thread::spawn(move || {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE; UPDATE tag SET label = 'Z' WHERE id = 'a';")
+            .unwrap();
+        locked.send(()).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    wait_for_lock.recv().unwrap();
+    let updated = db.update_note(&n("n1"), &patch);
+    writer.join().unwrap();
+    assert_eq!(updated.unwrap().body().as_str(), "x");
 }

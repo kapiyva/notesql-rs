@@ -72,7 +72,6 @@ impl NotePatch {
         Ok(self)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn schema(&self) -> &NoteSchema {
         &self.schema
     }
@@ -89,7 +88,6 @@ impl NotePatch {
         &self.properties
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn is_empty(&self) -> bool {
         self.title.is_none() && self.body.is_none() && self.properties.is_empty()
     }
