@@ -10,9 +10,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - name: No expect(dead_code) left
-        run: "! grep -rnE '#\\[expect\\((.*[^a-z_])?dead_code' src tests"
+        run: "! grep -rnE '(^|[^a-z_.])expect\\((.*[^a-z_])?dead_code' src tests"
+      - name: No fixup commits left
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          subjects=$(git log --format=%s "$BASE_SHA..$HEAD_SHA")
+          ! grep -E '^(fixup|squash|amend)! ' <<< "$subjects"
