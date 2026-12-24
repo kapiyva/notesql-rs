@@ -1,7 +1,7 @@
-pub mod catalog;
 pub mod choice;
 pub mod note;
 pub mod scalar;
+pub mod schema;
 
 mod database;
 mod error;

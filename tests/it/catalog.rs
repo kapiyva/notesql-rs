@@ -3,7 +3,7 @@ use rusqlite::config::DbConfig;
 use std::path::PathBuf;
 
 use notesql::Database;
-use notesql::catalog::{Cardinality, PropertyKind, ScalarType, TableName};
+use notesql::schema::{Cardinality, PropertyKind, ScalarType, TableName};
 
 const BASIC: &str = include_str!("fixtures/basic.sql");
 const TODO: &str = include_str!("fixtures/todo.sql");
@@ -265,7 +265,7 @@ fn held_snapshot_is_unchanged_when_catalog_refreshes() {
     apply(&path, &[TODO]);
     let after = db.catalog().unwrap();
 
-    let note_names = |c: &notesql::catalog::Catalog| -> Vec<String> {
+    let note_names = |c: &notesql::schema::Catalog| -> Vec<String> {
         c.note_schemas()
             .iter()
             .map(|s| s.table().to_string())

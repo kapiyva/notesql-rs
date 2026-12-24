@@ -20,9 +20,9 @@ use rusqlite::{Connection, Row};
 use std::collections::HashMap;
 
 use self::property::text_of;
-use crate::catalog::{NoteSchema, OwnerColumn, PropertyName, PropertySchema, TableName};
 use crate::error::InternalSqliteError;
 use crate::scalar::{FormattedText, Timestamp};
+use crate::schema::{NoteSchema, OwnerColumn, PropertyName, PropertySchema, TableName};
 use crate::sql_util::{self, ColumnValues, quote_identifier, quote_literal};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -426,7 +426,7 @@ mod test_support {
     use rusqlite::Connection;
 
     use super::{PropertyValue, Scalar};
-    use crate::catalog::{Catalog, NoteSchema, PropertyName, RawTables};
+    use crate::schema::{Catalog, NoteSchema, PropertyName, RawTables};
 
     const SCHEMA: &str = "
         CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
@@ -462,8 +462,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::catalog::{Catalog, ColumnName, RawTables};
     use crate::choice::ChoiceId;
+    use crate::schema::{Catalog, ColumnName, RawTables};
 
     fn text(value: &str) -> SqlValue {
         SqlValue::Text(value.to_owned())

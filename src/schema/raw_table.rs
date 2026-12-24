@@ -163,11 +163,11 @@ fn find_foreign_key_target(
 }
 
 #[cfg(test)]
-pub(in crate::catalog) mod test_support {
+pub(in crate::schema) mod test_support {
     use super::{ForeignKeyRow, RawColumn, RawForeignKeyTarget, RawTable, find_foreign_key_target};
-    use crate::catalog::{Cardinality, ColumnName, PropertyKind, PropertySchema, TableName};
+    use crate::schema::{Cardinality, ColumnName, PropertyKind, PropertySchema, TableName};
 
-    pub(in crate::catalog) fn column(
+    pub(in crate::schema) fn column(
         name: &str,
         declared_type: &str,
         not_null: bool,
@@ -182,7 +182,7 @@ pub(in crate::catalog) mod test_support {
         }
     }
 
-    pub(in crate::catalog) fn foreign_key(
+    pub(in crate::schema) fn foreign_key(
         key_id: i64,
         column: &str,
         target_table: &str,
@@ -199,7 +199,7 @@ pub(in crate::catalog) mod test_support {
         }
     }
 
-    pub(in crate::catalog) fn table(
+    pub(in crate::schema) fn table(
         name: &str,
         mut columns: Vec<RawColumn>,
         foreign_keys: Vec<ForeignKeyRow>,
@@ -213,7 +213,7 @@ pub(in crate::catalog) mod test_support {
         }
     }
 
-    pub(in crate::catalog) fn note_columns() -> Vec<RawColumn> {
+    pub(in crate::schema) fn note_columns() -> Vec<RawColumn> {
         vec![
             column("id", "TEXT", true, 1),
             column("title", "TEXT", false, 0),
@@ -223,14 +223,14 @@ pub(in crate::catalog) mod test_support {
         ]
     }
 
-    pub(in crate::catalog) fn choice_columns() -> Vec<RawColumn> {
+    pub(in crate::schema) fn choice_columns() -> Vec<RawColumn> {
         vec![
             column("id", "TEXT", true, 1),
             column("label", "TEXT", true, 0),
         ]
     }
 
-    pub(in crate::catalog) fn note(
+    pub(in crate::schema) fn note(
         name: &str,
         extra: &[&str],
         foreign_keys: Vec<ForeignKeyRow>,
@@ -240,11 +240,11 @@ pub(in crate::catalog) mod test_support {
         table(name, columns, foreign_keys)
     }
 
-    pub(in crate::catalog) fn choice(name: &str) -> RawTable {
+    pub(in crate::schema) fn choice(name: &str) -> RawTable {
         table(name, choice_columns(), Vec::new())
     }
 
-    pub(in crate::catalog) fn other_table(
+    pub(in crate::schema) fn other_table(
         name: &str,
         columns: &[&str],
         foreign_keys: Vec<ForeignKeyRow>,
@@ -256,7 +256,7 @@ pub(in crate::catalog) mod test_support {
         table(name, columns, foreign_keys)
     }
 
-    pub(in crate::catalog) fn junction(name: &str, a: (&str, &str), b: (&str, &str)) -> RawTable {
+    pub(in crate::schema) fn junction(name: &str, a: (&str, &str), b: (&str, &str)) -> RawTable {
         other_table(
             name,
             &[a.0, b.0],
@@ -267,7 +267,7 @@ pub(in crate::catalog) mod test_support {
         )
     }
 
-    pub(in crate::catalog) fn summary(properties: &[PropertySchema]) -> Vec<String> {
+    pub(in crate::schema) fn summary(properties: &[PropertySchema]) -> Vec<String> {
         properties
             .iter()
             .map(|p| {

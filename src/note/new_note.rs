@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::property::{ClearPropertyError, PropertyValue, SetPropertyError};
 use super::property_input::PropertyInput;
 use super::{Body, Title};
-use crate::catalog::{NoteSchema, PropertyName};
+use crate::schema::{NoteSchema, PropertyName};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewNote {

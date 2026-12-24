@@ -97,7 +97,7 @@ fn is_text(column: &RawColumn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::raw_table::test_support::{
+    use crate::schema::raw_table::test_support::{
         choice, choice_columns, column, junction, note, note_columns, other_table, table,
     };
 

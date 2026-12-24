@@ -1,8 +1,8 @@
 use super::reference_column::{ReferenceColumn, ReferenceTarget, find_reference_target};
-use crate::catalog::raw_table::{RawColumn, RawTable};
-use crate::catalog::{Cardinality, OwnerColumn, PropertySchema, TableName};
+use crate::schema::raw_table::{RawColumn, RawTable};
+use crate::schema::{Cardinality, OwnerColumn, PropertySchema, TableName};
 
-pub(in crate::catalog) struct JunctionTable {
+pub(in crate::schema) struct JunctionTable {
     name: TableName,
     columns: [ReferenceColumn; 2],
 }
@@ -31,7 +31,7 @@ impl JunctionTable {
             .then_some(Self { name, columns })
     }
 
-    pub(in crate::catalog) fn properties_of(&self, note: &TableName) -> Vec<PropertySchema> {
+    pub(in crate::schema) fn properties_of(&self, note: &TableName) -> Vec<PropertySchema> {
         let [first, second] = &self.columns;
         let to_property_schema = |(own_side, other_side): (&ReferenceColumn, &ReferenceColumn)| {
             let owner = OwnerColumn::new(self.name.clone(), own_side.name.clone());
@@ -48,9 +48,9 @@ impl JunctionTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::classified_tables::ClassifiedTables;
-    use crate::catalog::raw_table::RawTables;
-    use crate::catalog::raw_table::test_support::{
+    use crate::schema::classified_tables::ClassifiedTables;
+    use crate::schema::raw_table::RawTables;
+    use crate::schema::raw_table::test_support::{
         choice, foreign_key, junction, note, other_table, summary,
     };
 

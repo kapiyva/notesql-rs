@@ -1,5 +1,5 @@
-use crate::catalog::raw_table::RawColumn;
-use crate::catalog::{
+use crate::schema::raw_table::RawColumn;
+use crate::schema::{
     Cardinality, ColumnName, PropertyKind, PropertyName, PropertySchema, TableName,
 };
 
@@ -68,9 +68,9 @@ pub(super) fn find_reference_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::OwnerColumn;
-    use crate::catalog::raw_table::RawTable;
-    use crate::catalog::raw_table::test_support::{choice, foreign_key, note};
+    use crate::schema::OwnerColumn;
+    use crate::schema::raw_table::RawTable;
+    use crate::schema::raw_table::test_support::{choice, foreign_key, note};
 
     fn note_target(name: &str) -> ReferenceTarget {
         ReferenceTarget::Note(TableName::new(name))

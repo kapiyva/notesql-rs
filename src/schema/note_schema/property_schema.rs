@@ -1,5 +1,5 @@
 use super::ScalarType;
-use crate::catalog::{ColumnName, PropertyName, TableName};
+use crate::schema::{ColumnName, PropertyName, TableName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertySchema {
@@ -8,7 +8,7 @@ pub struct PropertySchema {
 }
 
 impl PropertySchema {
-    pub(in crate::catalog) fn new(name: PropertyName, kind: PropertyKind) -> Self {
+    pub(in crate::schema) fn new(name: PropertyName, kind: PropertyKind) -> Self {
         Self { name, kind }
     }
 

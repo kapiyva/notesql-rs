@@ -1,4 +1,4 @@
-use crate::catalog::raw_table::RawColumn;
+use crate::schema::raw_table::RawColumn;
 
 /// 列の名前と宣言から決めた目安で、保存されている値の型とは限らない
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub enum ScalarType {
 }
 
 impl ScalarType {
-    pub(in crate::catalog) fn infer(column: &RawColumn) -> Self {
+    pub(in crate::schema) fn infer(column: &RawColumn) -> Self {
         let name = column.name.as_str().to_ascii_lowercase();
         if name.ends_with("_at") {
             return Self::Timestamp;
@@ -37,7 +37,7 @@ impl ScalarType {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::raw_table::test_support::column;
+    use crate::schema::raw_table::test_support::column;
 
     #[test]
     fn infers_from_name_then_declared_type() {
