@@ -1,3 +1,5 @@
+pub(crate) mod table;
+
 mod classified_tables;
 mod name;
 mod note_schema;
