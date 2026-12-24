@@ -4,8 +4,8 @@ mod scalar_type;
 pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
 pub use scalar_type::ScalarType;
 
-use super::TableName;
 use super::classified_tables::{JunctionTable, NoteTable};
+use super::{PropertyName, TableName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteSchema {
@@ -34,6 +34,29 @@ impl NoteSchema {
     pub fn properties(&self) -> &[PropertySchema] {
         &self.properties
     }
+
+    pub(crate) fn find_property(&self, name: &PropertyName) -> Option<&PropertySchema> {
+        self.properties.iter().find(|p| p.name() == name)
+    }
+
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn differing_properties<'a>(
+        names: impl Iterator<Item = &'a PropertyName>,
+        left: &Self,
+        right: &Self,
+    ) -> Vec<PropertyName> {
+        let mut differing: Vec<PropertyName> = names
+            .filter(|name| kind_of(left, name) != kind_of(right, name))
+            .cloned()
+            .collect();
+        differing.sort();
+        differing
+    }
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+fn kind_of<'a>(schema: &'a NoteSchema, name: &PropertyName) -> Option<&'a PropertyKind> {
+    schema.find_property(name).map(PropertySchema::kind)
 }
 
 fn without_ambiguous_names(properties: Vec<PropertySchema>) -> Vec<PropertySchema> {
@@ -159,5 +182,60 @@ mod tests {
                 "sub: relation project Multiple(task_sub.task)"
             ]
         );
+    }
+
+    fn schema_of(sql: &str) -> NoteSchema {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(sql).unwrap();
+        let catalog = crate::catalog::Catalog::parse(RawTables::read(&conn).unwrap());
+        catalog.find_note_schema("task").unwrap().clone()
+    }
+
+    const SCHEMA: &str = "
+        CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE status (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            due_at TEXT, memo TEXT, score REAL,
+            state TEXT REFERENCES status(id));
+        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+            tag TEXT NOT NULL REFERENCES tag(id));";
+
+    fn differing(names: &[&str], altered: &str) -> Vec<String> {
+        let names: Vec<PropertyName> = names.iter().map(|n| PropertyName::new(*n)).collect();
+        NoteSchema::differing_properties(names.iter(), &schema_of(SCHEMA), &schema_of(altered))
+            .iter()
+            .map(|name| name.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn properties_that_are_not_named_are_not_compared() {
+        let altered = SCHEMA
+            .replace("memo TEXT,", "memo TEXT, extra TEXT,")
+            .replace(", score REAL", "");
+        assert!(differing(&["memo", "tag"], &altered).is_empty());
+        assert!(differing(&["memo", "tag", "state"], SCHEMA).is_empty());
+    }
+
+    #[test]
+    fn a_property_that_is_missing_or_has_another_kind_is_reported() {
+        let without_memo = SCHEMA.replace("memo TEXT, ", "");
+        assert_eq!(differing(&["memo"], &without_memo), ["memo"]);
+        let kind_changed = SCHEMA.replace("state TEXT REFERENCES status(id)", "state TEXT");
+        assert_eq!(differing(&["state"], &kind_changed), ["state"]);
+        let junction_changed = SCHEMA.replace("task_tag (task TEXT", "task_tag (owner TEXT");
+        assert_eq!(differing(&["tag"], &junction_changed), ["tag"]);
+    }
+
+    #[test]
+    fn every_differing_property_is_reported_in_name_order_every_time() {
+        let altered = SCHEMA
+            .replace("memo TEXT, ", "")
+            .replace("score REAL", "score_at REAL");
+        for _ in 0..20 {
+            let names = ["score", "memo", "due_at"];
+            assert_eq!(differing(&names, &altered), ["memo", "score"]);
+        }
     }
 }

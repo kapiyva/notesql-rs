@@ -1,11 +1,17 @@
 mod body;
+mod new_note;
 mod note_id;
+mod note_patch;
 mod property;
+mod property_input;
 mod title;
 
 pub use body::Body;
+pub use new_note::NewNote;
 pub use note_id::NoteId;
-pub use property::{Property, PropertyValue, Scalar};
+pub use note_patch::NotePatch;
+pub use property::{ClearPropertyError, Property, PropertyValue, Scalar, SetPropertyError};
+pub use property_input::PropertyInput;
 pub use title::Title;
 
 use rusqlite::types::ToSql;
@@ -284,6 +290,41 @@ fn junctions_sql(
 
 fn timestamp_of(stored: SqlValue) -> FormattedText<Timestamp> {
     FormattedText::parse(text_of(stored).unwrap_or_default(), Timestamp::new)
+}
+
+#[cfg(test)]
+mod test_support {
+    use rusqlite::Connection;
+
+    use super::{PropertyValue, Scalar};
+    use crate::catalog::{Catalog, NoteSchema, PropertyName, RawTables};
+
+    const SCHEMA: &str = "
+        CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE status (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            due_at TEXT, due_date TEXT, memo TEXT, score REAL, anything,
+            state TEXT REFERENCES status(id), parent TEXT REFERENCES task(id));
+        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+            tag TEXT NOT NULL REFERENCES tag(id));
+        CREATE TABLE task_link (task TEXT NOT NULL REFERENCES task(id),
+            related TEXT NOT NULL REFERENCES task(id));";
+
+    pub(super) fn schema() -> NoteSchema {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let catalog = Catalog::parse(RawTables::read(&conn).unwrap());
+        catalog.find_note_schema("task").unwrap().clone()
+    }
+
+    pub(super) fn name(value: &str) -> PropertyName {
+        PropertyName::new(value)
+    }
+
+    pub(super) fn text(value: &str) -> PropertyValue {
+        PropertyValue::Scalar(Some(Scalar::Text(value.to_owned())))
+    }
 }
 
 #[cfg(test)]
