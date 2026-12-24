@@ -529,3 +529,15 @@ fn foreign_key_does_not_affect_same_named_column_of_another_table() {
     assert_eq!(property_names(&plain), ["status"]);
     assert_eq!(kind_of(&plain, "status"), &scalar(ScalarType::Text));
 }
+
+#[test]
+fn find_note_schema_ignores_ascii_case_and_returns_catalog_spelling() {
+    let path = db_path("find_note_schema");
+    apply(&path, &[TODO]);
+    let db = Database::open(&path).unwrap();
+    let catalog = db.catalog().unwrap();
+    let schema = catalog.find_note_schema("TODO_Task").unwrap();
+    assert_eq!(schema.table().as_str(), "todo_task");
+    assert!(catalog.find_note_schema("todo_status").is_none());
+    assert!(catalog.find_note_schema("missing").is_none());
+}
