@@ -10,7 +10,7 @@ use notesql::note::{
     NewNote, Note, NoteId, NotePatch, PropertyValue, Scalar, SetPropertyError, Title,
 };
 use notesql::scalar::{Date, FormattedText, Number, Timestamp};
-use notesql::{CreateNoteError, Database, SqliteErrorKind, UpdateNoteError};
+use notesql::{CreateNoteError, Database, DeleteNoteError, SqliteErrorKind, UpdateNoteError};
 
 use super::support::{self, apply as apply_all, choices, relations, value_of};
 
@@ -1078,4 +1078,80 @@ fn update_waits_for_a_write_of_another_connection() {
     let updated = db.update_note(&n("n1"), &patch);
     writer.join().unwrap();
     assert_eq!(updated.unwrap().body().as_str(), "x");
+}
+
+const DELETE_SCHEMA: &str = "
+    CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+    CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        parent TEXT REFERENCES task(id) ON DELETE SET NULL);
+    CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+        tag TEXT NOT NULL REFERENCES tag(id));
+    CREATE TABLE log (id TEXT PRIMARY KEY NOT NULL, task TEXT REFERENCES task(id));
+    CREATE TABLE audit (id TEXT PRIMARY KEY NOT NULL,
+        task TEXT REFERENCES task(id) ON DELETE RESTRICT);
+    INSERT INTO tag VALUES ('a', 'A');
+    INSERT INTO task VALUES
+        ('n1', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z', NULL),
+        ('n2', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z', NULL),
+        ('child', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z', 'n1');
+    INSERT INTO task_tag VALUES ('n1', 'a'), ('n2', 'a');";
+
+fn open_for_delete(name: &str, extra: &str) -> (Database, std::path::PathBuf) {
+    open_with(name, &[DELETE_SCHEMA, extra])
+}
+
+#[test]
+fn deleting_a_note_cascades_to_junction_rows_and_sets_null_on_references() {
+    let (db, path) = open_for_delete("delete", "");
+    db.delete_note("task", &n("n1")).unwrap();
+    assert_eq!(task_ids(&path), "child,n2");
+    assert_eq!(count(&path, "task_tag"), 1);
+    let owner: String = query(&path, "SELECT task FROM task_tag");
+    assert_eq!(owner, "n2");
+    let parent_is_null: bool = query(&path, "SELECT parent IS NULL FROM task WHERE id = 'child'");
+    assert!(parent_is_null);
+    assert_eq!(updated_at(&path, "child"), OLD);
+    assert_eq!(db.note("task", &n("n1")).unwrap(), None);
+}
+
+#[test]
+fn deleting_from_something_that_is_not_a_note_table_or_a_missing_note_fails() {
+    let (db, path) = open_for_delete("delete_errors", "");
+    assert_eq!(
+        db.delete_note("tag", &n("a")),
+        Err(DeleteNoteError::NotNoteTable("tag".into()))
+    );
+    assert_eq!(
+        db.delete_note("task", &n("none")),
+        Err(DeleteNoteError::NoteNotFound(n("none")))
+    );
+    assert_eq!(task_ids(&path), "child,n1,n2");
+    assert_eq!(count(&path, "task_tag"), 2);
+}
+
+#[test]
+fn a_remaining_reference_without_on_delete_is_still_referenced_and_nothing_is_deleted() {
+    let (db, path) = open_for_delete("still_referenced", "INSERT INTO log VALUES ('l1', 'n1');");
+    assert_eq!(
+        db.delete_note("task", &n("n1")),
+        Err(DeleteNoteError::StillReferenced)
+    );
+    assert_eq!(task_ids(&path), "child,n1,n2");
+    assert_eq!(count(&path, "task_tag"), 2);
+    let parent: String = query(&path, "SELECT parent FROM task WHERE id = 'child'");
+    assert_eq!(parent, "n1");
+}
+
+#[test]
+fn a_remaining_restrict_reference_is_a_sqlite_error_and_nothing_is_deleted() {
+    let (db, path) = open_for_delete("restrict", "INSERT INTO audit VALUES ('a1', 'n1');");
+    assert!(matches!(
+        db.delete_note("task", &n("n1")),
+        Err(DeleteNoteError::Sqlite(_))
+    ));
+    assert_eq!(task_ids(&path), "child,n1,n2");
+    assert_eq!(count(&path, "task_tag"), 2);
+    let parent: String = query(&path, "SELECT parent FROM task WHERE id = 'child'");
+    assert_eq!(parent, "n1");
 }

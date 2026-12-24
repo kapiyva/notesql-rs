@@ -8,7 +8,8 @@ mod error;
 mod sql_util;
 
 pub use database::{
-    CreateChoiceError, CreateNoteError, Database, DeleteChoiceError, GetCatalogError,
-    GetChoicesError, GetNoteError, GetNotesError, OpenError, RenameChoiceError, UpdateNoteError,
+    CreateChoiceError, CreateNoteError, Database, DeleteChoiceError, DeleteNoteError,
+    GetCatalogError, GetChoicesError, GetNoteError, GetNotesError, OpenError, RenameChoiceError,
+    UpdateNoteError,
 };
 pub use error::{SqliteError, SqliteErrorKind};

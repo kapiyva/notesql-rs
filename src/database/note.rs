@@ -1,6 +1,6 @@
 use super::{Database, connection};
 use crate::catalog::{NoteSchema, PropertyName, TableName};
-use crate::error::{InternalSqliteError, SqliteError};
+use crate::error::{InternalSqliteError, SqliteError, SqliteErrorKind};
 use crate::note::{self, NewNote, Note, NoteId, NotePatch};
 
 impl Database {
@@ -69,6 +69,20 @@ impl Database {
                 (0, None) => Err(not_found()),
                 (0, Some(_)) | (_, None) => Err(UpdateNoteError::NotStored),
                 (_, Some(note)) => Ok(note),
+            }
+        })
+    }
+
+    /// 参照は宣言された ON DELETE に従い、制約に違反すると何も消えない。ON DELETE RESTRICT の参照が残っているときは Sqlite になる
+    pub fn delete_note(&self, table: &str, id: &NoteId) -> Result<(), DeleteNoteError> {
+        let catalog = self.current_catalog()?;
+        let schema = catalog
+            .find_note_schema(table)
+            .ok_or_else(|| DeleteNoteError::NotNoteTable(table.to_owned()))?;
+        connection::with_savepoint(&self.conn, || {
+            match note::delete(&self.conn, schema.table(), id)? {
+                0 => Err(DeleteNoteError::NoteNotFound(id.clone())),
+                _ => Ok(()),
             }
         })
     }
@@ -141,6 +155,29 @@ pub enum UpdateNoteError {
 impl From<InternalSqliteError> for UpdateNoteError {
     fn from(err: InternalSqliteError) -> Self {
         Self::Sqlite(err.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DeleteNoteError {
+    #[error("{0:?} is not a note table")]
+    NotNoteTable(String),
+    #[error("note {0} not found")]
+    NoteNotFound(NoteId),
+    #[error("the note is still referenced")]
+    StillReferenced,
+    #[error(transparent)]
+    Sqlite(SqliteError),
+}
+
+impl From<InternalSqliteError> for DeleteNoteError {
+    fn from(err: InternalSqliteError) -> Self {
+        let err = SqliteError::from(err);
+        match err.kind() {
+            SqliteErrorKind::ForeignKeyViolation => Self::StillReferenced,
+            _ => Self::Sqlite(err),
+        }
     }
 }
 

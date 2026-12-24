@@ -148,7 +148,6 @@ pub(crate) fn update(
     Ok(updated)
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn delete(
     conn: &Connection,
     table: &TableName,
