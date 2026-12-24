@@ -80,7 +80,6 @@ pub(crate) fn save(
     Ok(())
 }
 
-#[expect(dead_code)]
 pub(crate) fn insert(
     conn: &Connection,
     table: &TableName,

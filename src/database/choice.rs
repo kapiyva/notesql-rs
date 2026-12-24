@@ -18,7 +18,7 @@ impl Database {
             .ok_or_else(|| CreateChoiceError::NotChoiceTable(table.to_owned()))?;
         let new = Choice::new(ChoiceId::new(self.new_uuid()?), Label::new(label));
         connection::with_savepoint(&self.conn, || {
-            choice::save(&self.conn, table, &new)?;
+            choice::insert(&self.conn, table, &new)?;
             choice::select_one(&self.conn, table, new.id())?.ok_or(CreateChoiceError::NotStored)
         })
     }
