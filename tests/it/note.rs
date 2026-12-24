@@ -1,10 +1,11 @@
-use rusqlite::Connection;
 use std::path::PathBuf;
 
 use notesql::choice::ChoiceId;
 use notesql::note::{Note, NoteId, Property, PropertyValue, Scalar};
 use notesql::scalar::{Date, FormattedText, Number, Timestamp};
 use notesql::{Database, GetNoteError, GetNotesError};
+
+use super::support::{self, apply, choices, relations, value_of};
 
 const TODO: &str = include_str!("fixtures/todo.sql");
 const DIARY: &str = include_str!("fixtures/diary.sql");
@@ -13,22 +14,11 @@ const NOTE_COLUMNS: &str = "id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT 
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL";
 
 fn db_path(name: &str) -> PathBuf {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("note_{name}.db"));
-    let _ = std::fs::remove_file(&path);
-    path
-}
-
-fn apply(path: &PathBuf, sqls: &[&str]) {
-    let conn = Connection::open(path).unwrap();
-    for sql in sqls {
-        conn.execute_batch(sql).unwrap();
-    }
+    support::db_path("note", name)
 }
 
 fn open_with(name: &str, sqls: &[&str]) -> Database {
-    let path = db_path(name);
-    apply(&path, sqls);
-    Database::open(&path).unwrap()
+    support::open_with("note", name, sqls).0
 }
 
 fn ts(text: &str) -> FormattedText<Timestamp> {
@@ -59,18 +49,6 @@ fn raw_of_value(note: &Note, name: &str) -> Option<String> {
 
 fn note_with_id<'a>(notes: &'a [Note], id: &str) -> &'a Note {
     notes.iter().find(|note| note.id().as_str() == id).unwrap()
-}
-
-fn value_of(note: &Note, name: &str) -> PropertyValue {
-    property(note, name).value().clone()
-}
-
-fn choices(values: &[&str]) -> PropertyValue {
-    PropertyValue::Choices(values.iter().map(|v| ChoiceId::new(*v)).collect())
-}
-
-fn relations(values: &[&str]) -> PropertyValue {
-    PropertyValue::Relations(values.iter().map(|v| NoteId::new(*v)).collect())
 }
 
 fn plain_task_sql(extra_columns: &str) -> String {

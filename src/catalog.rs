@@ -41,7 +41,7 @@ impl Catalog {
         &self.choice_tables
     }
 
-    pub(crate) fn find_note_schema(&self, name: &str) -> Option<&NoteSchema> {
+    pub fn find_note_schema(&self, name: &str) -> Option<&NoteSchema> {
         let name = TableName::new(name);
         self.note_schemas
             .iter()

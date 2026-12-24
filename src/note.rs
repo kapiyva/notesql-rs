@@ -1,11 +1,17 @@
 mod body;
+mod new_note;
 mod note_id;
+mod note_patch;
 mod property;
+mod property_input;
 mod title;
 
 pub use body::Body;
+pub use new_note::NewNote;
 pub use note_id::NoteId;
-pub use property::{Property, PropertyValue, Scalar};
+pub use note_patch::NotePatch;
+pub use property::{ClearPropertyError, Property, PropertyValue, Scalar, SetPropertyError};
+pub use property_input::PropertyInput;
 pub use title::Title;
 
 use rusqlite::types::ToSql;
@@ -17,7 +23,7 @@ use self::property::text_of;
 use crate::catalog::{NoteSchema, OwnerColumn, PropertyName, PropertySchema, TableName};
 use crate::error::InternalSqliteError;
 use crate::scalar::{FormattedText, Timestamp};
-use crate::sql_util::{quote_identifier, quote_literal};
+use crate::sql_util::{self, ColumnValues, quote_identifier, quote_literal};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
@@ -107,6 +113,135 @@ pub(crate) fn select_one(
     Ok(select_notes(conn, schema, Some(id))?.pop())
 }
 
+pub(crate) fn insert(
+    conn: &Connection,
+    id: &NoteId,
+    new: &NewNote,
+) -> Result<(), InternalSqliteError> {
+    let values = ColumnValues::new()
+        .set("id", id.as_str().to_owned())
+        .set("title", new.title().map(|title| title.as_str().to_owned()))
+        .set("body", new.body().as_str().to_owned())
+        .set_expression("created_at", Timestamp::NOW_SQL)
+        .set_expression("updated_at", Timestamp::NOW_SQL)
+        .set_all(property_columns(new.properties()));
+    sql_util::insert(conn, new.schema().table().as_str(), &values)?;
+    write_junctions(conn, new.schema(), id, new.properties())
+}
+
+pub(crate) fn update(
+    conn: &Connection,
+    id: &NoteId,
+    patch: &NotePatch,
+) -> Result<usize, InternalSqliteError> {
+    let mut values = ColumnValues::new()
+        .set_expression("updated_at", Timestamp::NOW_SQL)
+        .set_all(property_columns(patch.properties()));
+    if let Some(title) = patch.title_change() {
+        values = values.set("title", title.map(|title| title.as_str().to_owned()));
+    }
+    if let Some(body) = patch.body_change() {
+        values = values.set("body", body.as_str().to_owned());
+    }
+    let updated = sql_util::update(conn, patch.schema().table().as_str(), id.as_str(), &values)?;
+    write_junctions(conn, patch.schema(), id, patch.properties())?;
+    Ok(updated)
+}
+
+pub(crate) fn delete(
+    conn: &Connection,
+    table: &TableName,
+    id: &NoteId,
+) -> Result<usize, InternalSqliteError> {
+    let sql = format!(
+        "DELETE FROM {} WHERE \"id\" = :id",
+        quote_identifier(table.as_str())
+    );
+    Ok(conn.execute(&sql, id_param(&Some(id.as_str())).as_slice())?)
+}
+
+fn property_columns(
+    properties: &HashMap<PropertyName, PropertyValue>,
+) -> impl Iterator<Item = (&str, SqlValue)> {
+    properties
+        .iter()
+        .filter_map(|(name, value)| Some((name.as_str(), value.to_column_value()?)))
+}
+
+fn write_junctions(
+    conn: &Connection,
+    schema: &NoteSchema,
+    id: &NoteId,
+    properties: &HashMap<PropertyName, PropertyValue>,
+) -> Result<(), InternalSqliteError> {
+    for property_schema in schema.properties() {
+        let Some(owner) = property_schema.kind().owner_column() else {
+            continue;
+        };
+        let Some(ids) = properties
+            .get(property_schema.name())
+            .and_then(PropertyValue::target_ids)
+        else {
+            continue;
+        };
+        write_junction(
+            conn,
+            schema.table(),
+            id,
+            owner,
+            property_schema.name(),
+            &ids,
+        )?;
+    }
+    Ok(())
+}
+
+// 持ち主の行の決め方は junctions_sql と同じ。残る行のほかのカラムを保つため、差分だけを書く
+fn write_junction(
+    conn: &Connection,
+    table: &TableName,
+    id: &NoteId,
+    owner: &OwnerColumn,
+    target: &PropertyName,
+    ids: &[&str],
+) -> Result<(), InternalSqliteError> {
+    let junction = quote_identifier(owner.junction_table().as_str());
+    let owner = quote_identifier(owner.name().as_str());
+    let target = quote_identifier(target.as_str());
+    let note = quote_identifier(table.as_str());
+    let literals = ids.iter().map(|id| quote_literal(id)).collect::<Vec<_>>();
+    let id = Some(id.as_str());
+    let params = id_param(&id);
+    // 相手のカラムが NOCASE でも、大文字と小文字だけが違う ID を別のものとして比べる
+    let delete = format!(
+        "DELETE FROM {junction} AS j WHERE typeof(j.{owner}) = 'text' \
+         AND EXISTS (SELECT 1 FROM {note} n WHERE n.\"id\" = j.{owner} AND n.\"id\" = :id) \
+         AND (j.{target} IS NULL OR j.{target} COLLATE BINARY NOT IN ({}))",
+        literals.join(", ")
+    );
+    conn.execute(&delete, params.as_slice())?;
+    if literals.is_empty() {
+        return Ok(());
+    }
+    let values = literals
+        .iter()
+        .map(|literal| format!("({literal})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // WITH を文の先頭に置くと、同じ名前の中間テーブルが隠れる
+    let insert = format!(
+        "INSERT OR ABORT INTO {junction} ({owner}, {target}) \
+         SELECT o.\"id\", targets.id \
+         FROM (WITH targets(id) AS (VALUES {values}) SELECT id FROM targets) AS targets \
+         JOIN {note} o ON o.\"id\" = :id \
+         WHERE NOT EXISTS (SELECT 1 FROM {junction} AS j JOIN {note} n ON n.\"id\" = j.{owner} \
+           WHERE typeof(j.{owner}) = 'text' AND n.\"id\" = :id \
+             AND j.{target} COLLATE BINARY = targets.id)"
+    );
+    conn.execute(&insert, params.as_slice())?;
+    Ok(())
+}
+
 const FIXED_COLUMNS: [&str; 5] = ["id", "title", "body", "created_at", "updated_at"];
 
 fn select_notes(
@@ -136,13 +271,13 @@ fn id_param<'a>(id: &'a Option<&'a str>) -> Vec<(&'static str, &'a dyn ToSql)> {
 fn column_properties(properties: &[PropertySchema]) -> impl Iterator<Item = &PropertySchema> {
     properties
         .iter()
-        .filter(|property| property.kind().owner_column().is_none())
+        .filter(|property_schema| property_schema.kind().owner_column().is_none())
 }
 
 fn notes_sql(table: &TableName, properties: &[PropertySchema], id: Option<&NoteId>) -> String {
     let fixed = FIXED_COLUMNS.iter().map(|name| quote_identifier(name));
-    let columns =
-        column_properties(properties).map(|property| quote_identifier(property.name().as_str()));
+    let columns = column_properties(properties)
+        .map(|property_schema| quote_identifier(property_schema.name().as_str()));
     let selected = fixed.chain(columns).collect::<Vec<_>>().join(", ");
     let filter = match id {
         Some(_) => " WHERE \"id\" = :id",
@@ -164,9 +299,9 @@ struct NoteRow {
 impl NoteRow {
     fn read(row: &Row, properties: &[PropertySchema]) -> rusqlite::Result<Self> {
         let columns = {
-            let to_column = |property: &PropertySchema| {
-                let name = property.name().as_str();
-                Ok((property.name().clone(), row.get(name)?))
+            let to_column = |property_schema: &PropertySchema| {
+                let name = property_schema.name().as_str();
+                Ok((property_schema.name().clone(), row.get(name)?))
             };
             column_properties(properties)
                 .map(to_column)
@@ -256,9 +391,9 @@ fn junctions_sql(
         Some(_) => " AND n.\"id\" = :id",
         None => "",
     };
-    let to_select = |(property, owner_column): (&PropertySchema, &OwnerColumn)| {
-        let label = quote_literal(property.name().as_str());
-        let target = quote_identifier(property.name().as_str());
+    let to_select = |(property_schema, owner_column): (&PropertySchema, &OwnerColumn)| {
+        let label = quote_literal(property_schema.name().as_str());
+        let target = quote_identifier(property_schema.name().as_str());
         let junction = quote_identifier(owner_column.junction_table().as_str());
         let note = quote_identifier(table.as_str());
         let owner = format!("j.{}", quote_identifier(owner_column.name().as_str()));
@@ -287,12 +422,47 @@ fn timestamp_of(stored: SqlValue) -> FormattedText<Timestamp> {
 }
 
 #[cfg(test)]
+mod test_support {
+    use rusqlite::Connection;
+
+    use super::{PropertyValue, Scalar};
+    use crate::catalog::{Catalog, NoteSchema, PropertyName, RawTables};
+
+    const SCHEMA: &str = "
+        CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE status (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            due_at TEXT, due_date TEXT, memo TEXT, score REAL, anything,
+            state TEXT REFERENCES status(id), parent TEXT REFERENCES task(id));
+        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+            tag TEXT NOT NULL REFERENCES tag(id));
+        CREATE TABLE task_link (task TEXT NOT NULL REFERENCES task(id),
+            related TEXT NOT NULL REFERENCES task(id));";
+
+    pub(super) fn schema() -> NoteSchema {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        let catalog = Catalog::parse(RawTables::read(&conn).unwrap());
+        catalog.find_note_schema("task").unwrap().clone()
+    }
+
+    pub(super) fn name(value: &str) -> PropertyName {
+        PropertyName::new(value)
+    }
+
+    pub(super) fn text(value: &str) -> PropertyValue {
+        PropertyValue::Scalar(Some(Scalar::Text(value.to_owned())))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::catalog::{Catalog, RawTables};
+    use crate::catalog::{Catalog, ColumnName, RawTables};
     use crate::choice::ChoiceId;
 
     fn text(value: &str) -> SqlValue {
@@ -593,5 +763,356 @@ mod tests {
                 .is_some()
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    const WRITE_SCHEMA: &str = "
+        CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, \"my col\" TEXT DEFAULT 'dflt');
+        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id), tag TEXT, extra TEXT);
+        INSERT INTO tag VALUES ('a', 'A'), ('b', 'B'), ('c', 'C');
+        INSERT INTO task VALUES
+            ('t1', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL),
+            ('t2', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);";
+
+    fn owner(junction_table: &str) -> OwnerColumn {
+        OwnerColumn::new(TableName::new(junction_table), ColumnName::new("task"))
+    }
+
+    fn junction_rows(conn: &Connection) -> Vec<(String, Option<String>, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT task, tag, extra FROM task_tag ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn row(
+        owner: &str,
+        tag: Option<&str>,
+        extra: Option<&str>,
+    ) -> (String, Option<String>, Option<String>) {
+        (
+            owner.to_owned(),
+            tag.map(str::to_owned),
+            extra.map(str::to_owned),
+        )
+    }
+
+    fn write_to(conn: &Connection, id: &str, ids: &[&str]) {
+        write_junction_of(conn, "task_tag", id, ids);
+    }
+
+    fn write_junction_of(conn: &Connection, junction_table: &str, id: &str, ids: &[&str]) {
+        write_junction(
+            conn,
+            &TableName::new("task"),
+            &NoteId::new(id),
+            &owner(junction_table),
+            &PropertyName::new("tag"),
+            ids,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn junction_write_keeps_the_extra_columns_of_remaining_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO task_tag VALUES ('t1', 'a', 'x'), ('t1', 'b', 'y'), ('t2', 'a', 'z');",
+        )
+        .unwrap();
+        write_to(&conn, "t1", &["b", "c"]);
+        assert_eq!(
+            junction_rows(&conn),
+            [
+                row("t1", Some("b"), Some("y")),
+                row("t2", Some("a"), Some("z")),
+                row("t1", Some("c"), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn junction_write_keeps_duplicate_rows_that_are_still_wanted() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        conn.execute_batch("INSERT INTO task_tag VALUES ('t1', 'a', '1'), ('t1', 'a', '2');")
+            .unwrap();
+        write_to(&conn, "t1", &["a", "b"]);
+        assert_eq!(
+            junction_rows(&conn),
+            [
+                row("t1", Some("a"), Some("1")),
+                row("t1", Some("a"), Some("2")),
+                row("t1", Some("b"), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn junction_write_with_no_ids_removes_every_row_of_the_note() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO task_tag VALUES ('t1', 'a', NULL), ('t1', NULL, NULL), ('t2', 'a', NULL);",
+        )
+        .unwrap();
+        write_to(&conn, "t1", &[]);
+        assert_eq!(junction_rows(&conn), [row("t2", Some("a"), None)]);
+    }
+
+    #[test]
+    fn junction_write_removes_rows_whose_target_is_null() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        conn.execute_batch("INSERT INTO task_tag VALUES ('t1', NULL, 'x'), ('t1', 'a', NULL);")
+            .unwrap();
+        write_to(&conn, "t1", &["a"]);
+        assert_eq!(junction_rows(&conn), [row("t1", Some("a"), None)]);
+    }
+
+    #[test]
+    fn junction_write_quotes_ids() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL);
+            CREATE TABLE task_tag (task TEXT NOT NULL, tag TEXT, extra TEXT);
+            INSERT INTO task VALUES ('t1');",
+        )
+        .unwrap();
+        write_to(&conn, "t1", &["it's", "a\"b"]);
+        assert_eq!(
+            junction_rows(&conn),
+            [row("t1", Some("it's"), None), row("t1", Some("a\"b"), None)]
+        );
+    }
+
+    #[test]
+    fn junction_write_works_on_a_junction_table_named_targets() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL);
+             CREATE TABLE targets (task TEXT NOT NULL, tag TEXT);
+             INSERT INTO task VALUES ('t1');
+             INSERT INTO targets VALUES ('t1', 'a');",
+        )
+        .unwrap();
+        write_junction_of(&conn, "targets", "t1", &["a", "b"]);
+        let stored: String = conn
+            .query_row(
+                "SELECT group_concat(tag) FROM (SELECT tag FROM targets ORDER BY tag)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "a,b");
+    }
+
+    #[test]
+    fn junction_write_matches_the_owner_with_the_collation_of_the_note_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE);
+             CREATE TABLE task_tag (task TEXT NOT NULL, tag TEXT, extra TEXT);
+             INSERT INTO task VALUES ('Abc'), ('other');
+             INSERT INTO task_tag VALUES ('ABC', 'a', 'x'), ('ABC', 'b', 'y'), ('other', 'b', 'z');",
+        )
+        .unwrap();
+        write_to(&conn, "Abc", &["a"]);
+        assert_eq!(
+            junction_rows(&conn),
+            [
+                row("ABC", Some("a"), Some("x")),
+                row("other", Some("b"), Some("z"))
+            ]
+        );
+    }
+
+    #[test]
+    fn junction_write_statements_do_not_grow_with_the_number_of_ids() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        let seen = traced_statements(&mut conn);
+        write_to(&conn, "t1", &["a"]);
+        let few = seen.lock().unwrap().len();
+        write_to(&conn, "t1", &["a", "b", "c"]);
+        assert_eq!(seen.lock().unwrap().len(), few * 2);
+        assert_eq!(few, 2);
+    }
+
+    fn text_value(text: &str) -> PropertyValue {
+        PropertyValue::Scalar(Some(Scalar::Text(text.to_owned())))
+    }
+
+    fn task_row(
+        conn: &Connection,
+        id: &str,
+    ) -> (Option<String>, String, String, String, Option<String>) {
+        conn.query_row(
+            "SELECT title, body, created_at, updated_at, \"my col\" FROM task WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn insert_writes_given_values_and_lets_omitted_columns_use_their_default() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        let schema = task_schema(&conn);
+        let new = NewNote::new(&schema, Some("T"), "B\0x");
+        insert(&conn, &NoteId::new("n1"), &new).unwrap();
+        let (title, body, created, updated, custom) = task_row(&conn, "n1");
+        assert_eq!(title.as_deref(), Some("T"));
+        assert_eq!(body, "B\0x");
+        assert_eq!(created, updated);
+        assert!(Timestamp::new(created).is_ok());
+        assert_eq!(custom.as_deref(), Some("dflt"));
+    }
+
+    #[test]
+    fn insert_writes_a_missing_title_as_null() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        let schema = task_schema(&conn);
+        let new = NewNote::new(&schema, None, "");
+        insert(&conn, &NoteId::new("n1"), &new).unwrap();
+        assert_eq!(task_row(&conn, "n1").0, None);
+    }
+
+    #[test]
+    fn insert_writes_properties_named_with_awkward_characters() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        let schema = task_schema(&conn);
+        let new = NewNote::new(&schema, None, "")
+            .set("my col", text_value("x"))
+            .unwrap();
+        insert(&conn, &NoteId::new("n1"), &new).unwrap();
+        assert_eq!(task_row(&conn, "n1").4.as_deref(), Some("x"));
+        let cleared = NewNote::new(&schema, None, "").clear("my col").unwrap();
+        insert(&conn, &NoteId::new("n2"), &cleared).unwrap();
+        assert_eq!(task_row(&conn, "n2").4, None);
+    }
+
+    #[test]
+    fn insert_fails_for_an_existing_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        let schema = task_schema(&conn);
+        let new = NewNote::new(&schema, None, "");
+        assert!(insert(&conn, &NoteId::new("t1"), &new).is_err());
+    }
+
+    #[test]
+    fn update_writes_only_the_given_values_and_always_updated_at() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        conn.execute_batch("UPDATE task SET title = 'old', body = 'keep' WHERE id = 't1';")
+            .unwrap();
+        let schema = task_schema(&conn);
+        let patch = NotePatch::new(&schema).set("my col", "v").unwrap();
+        let changed = update(&conn, &NoteId::new("t1"), &patch).unwrap();
+        assert_eq!(changed, 1);
+        let (title, body, created, updated, custom) = task_row(&conn, "t1");
+        assert_eq!((title.as_deref(), body.as_str()), (Some("old"), "keep"));
+        assert_eq!(created, "2026-01-01T00:00:00Z");
+        assert_ne!(updated, created);
+        assert_eq!(custom.as_deref(), Some("v"));
+        assert_eq!(task_row(&conn, "t2").3, "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn update_can_clear_the_title_and_writes_updated_at_alone() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        conn.execute_batch("UPDATE task SET title = 'old' WHERE id = 't1';")
+            .unwrap();
+        let schema = task_schema(&conn);
+        let id = NoteId::new("t1");
+        update(&conn, &id, &NotePatch::new(&schema)).unwrap();
+        assert_eq!(task_row(&conn, "t1").0.as_deref(), Some("old"));
+        update(&conn, &id, &NotePatch::new(&schema).clear_title()).unwrap();
+        assert_eq!(task_row(&conn, "t1").0, None);
+    }
+
+    #[test]
+    fn update_and_delete_report_zero_rows_for_a_missing_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(WRITE_SCHEMA).unwrap();
+        let schema = task_schema(&conn);
+        let id = NoteId::new("none");
+        let patch = NotePatch::new(&schema);
+        assert_eq!(update(&conn, &id, &patch).unwrap(), 0);
+        assert_eq!(delete(&conn, schema.table(), &id).unwrap(), 0);
+        assert_eq!(
+            delete(&conn, schema.table(), &NoteId::new("t1")).unwrap(),
+            1
+        );
+    }
+
+    const ORDER_SCHEMA: &str = "
+        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, a TEXT, b TEXT, c TEXT);
+        CREATE TABLE task_link (task TEXT NOT NULL REFERENCES task(id),
+            related TEXT NOT NULL REFERENCES task(id));
+        INSERT INTO task VALUES ('t1', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+            NULL, NULL, NULL);";
+
+    #[test]
+    fn only_properties_with_a_column_value_become_columns() {
+        let properties = HashMap::from([
+            (PropertyName::new("memo"), text_value("x")),
+            (PropertyName::new("due"), PropertyValue::Scalar(None)),
+            (PropertyName::new("tags"), PropertyValue::Choices(vec![])),
+            (PropertyName::new("links"), PropertyValue::Relations(vec![])),
+        ]);
+        let columns: HashMap<&str, SqlValue> = property_columns(&properties).collect();
+        assert_eq!(
+            columns,
+            HashMap::from([
+                ("memo", SqlValue::Text("x".into())),
+                ("due", SqlValue::Null)
+            ])
+        );
+    }
+
+    #[test]
+    fn junctions_are_written_in_the_schema_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(ORDER_SCHEMA).unwrap();
+        let schema = task_schema(&conn);
+        let id = NoteId::new("t1");
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM task_link", [], |row| row.get(0))
+                .unwrap()
+        };
+        let related_then_clear_task = NotePatch::new(&schema)
+            .set("related", ["t1"])
+            .unwrap()
+            .clear("task")
+            .unwrap();
+        update(&conn, &id, &related_then_clear_task).unwrap();
+        assert_eq!(count(&conn), 0);
+        let task_then_clear_related = NotePatch::new(&schema)
+            .set("task", ["t1"])
+            .unwrap()
+            .clear("related")
+            .unwrap();
+        update(&conn, &id, &task_then_clear_related).unwrap();
+        assert_eq!(count(&conn), 1);
     }
 }

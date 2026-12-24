@@ -1,6 +1,7 @@
 use super::{Database, connection};
-use crate::error::{InternalSqliteError, SqliteError};
-use crate::note::{self, Note, NoteId};
+use crate::catalog::{NoteSchema, PropertyName, TableName};
+use crate::error::{InternalSqliteError, SqliteError, SqliteErrorKind};
+use crate::note::{self, NewNote, Note, NoteId, NotePatch};
 
 impl Database {
     pub fn note(&self, table: &str, id: &NoteId) -> Result<Option<Note>, GetNoteError> {
@@ -18,6 +19,72 @@ impl Database {
             .find_note_schema(table)
             .ok_or_else(|| GetNotesError::NotNoteTable(table.to_owned()))?;
         connection::with_savepoint(&self.conn, || Ok(note::select_all(&self.conn, schema)?))
+    }
+
+    /// title が None のときは NULL を書き、カラムの DEFAULT は使わない
+    pub fn create_note(&self, new: &NewNote) -> Result<Note, CreateNoteError> {
+        let catalog = self.current_catalog()?;
+        let table = new.schema().table();
+        let schema = catalog
+            .find_note_schema(table.as_str())
+            .ok_or_else(|| CreateNoteError::NotNoteTable(table.clone()))?;
+        // new を作ったあとに、スキーマが変わっていないかを確認する
+        {
+            let changed =
+                NoteSchema::differing_properties(new.properties().keys(), new.schema(), schema);
+            if !changed.is_empty() {
+                return Err(CreateNoteError::SchemaChanged(changed));
+            }
+        }
+        let id = NoteId::new(self.new_uuid()?);
+        connection::with_savepoint(&self.conn, || {
+            note::insert(&self.conn, &id, new)?;
+            note::select_one(&self.conn, schema, &id)?.ok_or(CreateNoteError::NotStored)
+        })
+    }
+
+    /// 空の patch では何も書かず、updated_at も進まない
+    pub fn update_note(&self, id: &NoteId, patch: &NotePatch) -> Result<Note, UpdateNoteError> {
+        let catalog = self.current_catalog()?;
+        let table = patch.schema().table();
+        let schema = catalog
+            .find_note_schema(table.as_str())
+            .ok_or_else(|| UpdateNoteError::NotNoteTable(table.clone()))?;
+        // patch を作ったあとに、スキーマが変わっていないかを確認する
+        {
+            let changed =
+                NoteSchema::differing_properties(patch.properties().keys(), patch.schema(), schema);
+            if !changed.is_empty() {
+                return Err(UpdateNoteError::SchemaChanged(changed));
+            }
+        }
+        connection::with_savepoint(&self.conn, || {
+            let not_found = || UpdateNoteError::NoteNotFound(id.clone());
+            if patch.is_empty() {
+                return note::select_one(&self.conn, schema, id)?.ok_or_else(not_found);
+            }
+            // 書き込みより先に読むと、ほかの接続の書き込みが終わるのを待たずに SQLITE_BUSY になる
+            let updated = note::update(&self.conn, id, patch)?;
+            match (updated, note::select_one(&self.conn, schema, id)?) {
+                (0, None) => Err(not_found()),
+                (0, Some(_)) | (_, None) => Err(UpdateNoteError::NotStored),
+                (_, Some(note)) => Ok(note),
+            }
+        })
+    }
+
+    /// 参照は宣言された ON DELETE に従い、制約に違反すると何も消えない。ON DELETE RESTRICT の参照が残っているときは Sqlite になる
+    pub fn delete_note(&self, table: &str, id: &NoteId) -> Result<(), DeleteNoteError> {
+        let catalog = self.current_catalog()?;
+        let schema = catalog
+            .find_note_schema(table)
+            .ok_or_else(|| DeleteNoteError::NotNoteTable(table.to_owned()))?;
+        connection::with_savepoint(&self.conn, || {
+            match note::delete(&self.conn, schema.table(), id)? {
+                0 => Err(DeleteNoteError::NoteNotFound(id.clone())),
+                _ => Ok(()),
+            }
+        })
     }
 }
 
@@ -49,6 +116,74 @@ impl From<InternalSqliteError> for GetNotesError {
     fn from(err: InternalSqliteError) -> Self {
         Self::Sqlite(err.into())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum CreateNoteError {
+    #[error("{0} is not a note table")]
+    NotNoteTable(TableName),
+    #[error("properties changed since the input was made: {}", join_names(.0))]
+    SchemaChanged(Vec<PropertyName>),
+    #[error("the written note could not be read back")]
+    NotStored,
+    #[error(transparent)]
+    Sqlite(SqliteError),
+}
+
+impl From<InternalSqliteError> for CreateNoteError {
+    fn from(err: InternalSqliteError) -> Self {
+        Self::Sqlite(err.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum UpdateNoteError {
+    #[error("{0} is not a note table")]
+    NotNoteTable(TableName),
+    #[error("properties changed since the input was made: {}", join_names(.0))]
+    SchemaChanged(Vec<PropertyName>),
+    #[error("note {0} not found")]
+    NoteNotFound(NoteId),
+    #[error("the written note could not be read back")]
+    NotStored,
+    #[error(transparent)]
+    Sqlite(SqliteError),
+}
+
+impl From<InternalSqliteError> for UpdateNoteError {
+    fn from(err: InternalSqliteError) -> Self {
+        Self::Sqlite(err.into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DeleteNoteError {
+    #[error("{0:?} is not a note table")]
+    NotNoteTable(String),
+    #[error("note {0} not found")]
+    NoteNotFound(NoteId),
+    #[error("the note is still referenced")]
+    StillReferenced,
+    #[error(transparent)]
+    Sqlite(SqliteError),
+}
+
+impl From<InternalSqliteError> for DeleteNoteError {
+    fn from(err: InternalSqliteError) -> Self {
+        let err = SqliteError::from(err);
+        match err.kind() {
+            SqliteErrorKind::ForeignKeyViolation => Self::StillReferenced,
+            _ => Self::Sqlite(err),
+        }
+    }
+}
+
+fn join_names(names: &[PropertyName]) -> String {
+    let names: Vec<&str> = names.iter().map(PropertyName::as_str).collect();
+    names.join(", ")
 }
 
 #[cfg(test)]

@@ -10,6 +10,8 @@ pub enum TimestampError {
 pub struct Timestamp(String);
 
 impl Timestamp {
+    pub(crate) const NOW_SQL: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
+
     /// 規約4の書式 `YYYY-MM-DDTHH:MM:SSZ`(UTC・秒まで)だけを受け付ける。
     pub fn new(value: impl Into<String>) -> Result<Self, TimestampError> {
         let value = value.into();
@@ -45,6 +47,14 @@ fn is_timestamp(s: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn now_sql_makes_a_valid_timestamp() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let sql = format!("SELECT {}", Timestamp::NOW_SQL);
+        let now: String = conn.query_row(&sql, [], |row| row.get(0)).unwrap();
+        assert!(Timestamp::new(now).is_ok());
+    }
 
     #[test]
     fn accepts_the_convention_form() {
