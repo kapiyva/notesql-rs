@@ -15,4 +15,4 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - name: No expect(dead_code) left
-        run: "! grep -rnE '#\\[expect\\((.*[^a-z_])?dead_code' src tests"
+        run: "! grep -rnE '(^|[^a-z_.])expect\\((.*[^a-z_])?dead_code' src tests"
