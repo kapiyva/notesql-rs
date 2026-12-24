@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::catalog::TableName;
 use crate::error::InternalSqliteError;
-use crate::sql_util::quote_identifier;
+use crate::sql_util::{self, ColumnValues, quote_identifier};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -78,6 +78,28 @@ pub(crate) fn save(
     );
     conn.execute(&sql, [choice.id.as_str(), choice.label.as_str()])?;
     Ok(())
+}
+
+#[expect(dead_code)]
+pub(crate) fn insert(
+    conn: &Connection,
+    table: &TableName,
+    choice: &Choice,
+) -> Result<(), InternalSqliteError> {
+    let values = ColumnValues::new()
+        .set("id", choice.id.as_str().to_owned())
+        .set("label", choice.label.as_str().to_owned());
+    sql_util::insert(conn, table.as_str(), &values)
+}
+
+#[expect(dead_code)]
+pub(crate) fn update(
+    conn: &Connection,
+    table: &TableName,
+    choice: &Choice,
+) -> Result<usize, InternalSqliteError> {
+    let values = ColumnValues::new().set("label", choice.label.as_str().to_owned());
+    sql_util::update(conn, table.as_str(), choice.id.as_str(), &values)
 }
 
 pub(crate) fn delete(
