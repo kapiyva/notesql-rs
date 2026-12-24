@@ -7,7 +7,7 @@ pub use self::choice::{CreateChoiceError, DeleteChoiceError, GetChoicesError, Re
 pub use self::note::{
     CreateNoteError, DeleteNoteError, GetNoteError, GetNotesError, UpdateNoteError,
 };
-pub use self::table::{CreateChoiceTableError, CreateNoteTableError};
+pub use self::table::{AddPropertyError, CreateChoiceTableError, CreateNoteTableError};
 
 use rusqlite::Connection;
 use std::cell::RefCell;
