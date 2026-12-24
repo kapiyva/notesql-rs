@@ -28,10 +28,6 @@ impl Choice {
     pub fn label(&self) -> &Label {
         &self.label
     }
-
-    pub(crate) fn with_label(self, label: Label) -> Self {
-        Self { label, ..self }
-    }
 }
 
 const SELECTED_COLUMNS: &str = "CASE WHEN typeof(id) = 'text' THEN id END, \
@@ -65,21 +61,6 @@ pub(crate) fn select_one(
     row.transpose().map_err(ReadChoiceError::InvalidRow)
 }
 
-// OR ABORT にする。カラムの ON CONFLICT REPLACE で既存の行が消えるのを防ぐためで、トリガーの中の OR IGNORE もエラーになる
-pub(crate) fn save(
-    conn: &Connection,
-    table: &TableName,
-    choice: &Choice,
-) -> Result<(), InternalSqliteError> {
-    let sql = format!(
-        "INSERT OR ABORT INTO {} (id, label) VALUES (?1, ?2) \
-         ON CONFLICT (id) DO UPDATE SET label = excluded.label",
-        quote_identifier(table.as_str())
-    );
-    conn.execute(&sql, [choice.id.as_str(), choice.label.as_str()])?;
-    Ok(())
-}
-
 pub(crate) fn insert(
     conn: &Connection,
     table: &TableName,
@@ -91,7 +72,6 @@ pub(crate) fn insert(
     sql_util::insert(conn, table.as_str(), &values)
 }
 
-#[expect(dead_code)]
 pub(crate) fn update(
     conn: &Connection,
     table: &TableName,

@@ -33,11 +33,15 @@ impl Database {
         let table = catalog
             .find_choice_table(table)
             .ok_or_else(|| RenameChoiceError::NotChoiceTable(table.to_owned()))?;
+        let renamed = Choice::new(id.clone(), Label::new(label));
         connection::with_savepoint(&self.conn, || {
-            let current = choice::select_one(&self.conn, table, id)?
-                .ok_or_else(|| RenameChoiceError::ChoiceNotFound(id.clone()))?;
-            choice::save(&self.conn, table, &current.with_label(Label::new(label)))?;
-            choice::select_one(&self.conn, table, id)?.ok_or(RenameChoiceError::NotStored)
+            // 書き込みより先に読むと、ほかの接続の書き込みが終わるのを待たずに SQLITE_BUSY になる
+            let updated = choice::update(&self.conn, table, &renamed)?;
+            match (updated, choice::select_one(&self.conn, table, id)?) {
+                (0, None) => Err(RenameChoiceError::ChoiceNotFound(id.clone())),
+                (0, Some(_)) | (_, None) => Err(RenameChoiceError::NotStored),
+                (_, Some(choice)) => Ok(choice),
+            }
         })
     }
 

@@ -1,5 +1,8 @@
 use rusqlite::Connection;
 use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use notesql::choice::{Choice, ChoiceId};
 use notesql::{
@@ -132,6 +135,65 @@ fn rename_changes_label() {
         labels(&db.choices("todo_status").unwrap()),
         ["Archived", "Done", "Todo"]
     );
+}
+
+#[test]
+fn rename_waits_for_a_write_of_another_connection() {
+    let (db, path) = open_todo("rename_busy");
+    let (locked, wait_for_lock) = mpsc::channel();
+    let writer = thread::spawn(move || {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "BEGIN IMMEDIATE; UPDATE todo_status SET label = 'Z' WHERE id = 'done';",
+        )
+        .unwrap();
+        locked.send(()).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        conn.execute_batch("COMMIT").unwrap();
+    });
+    wait_for_lock.recv().unwrap();
+    let renamed = db.rename_choice("todo_status", &ChoiceId::new("open"), "Todo");
+    writer.join().unwrap();
+    assert_eq!(renamed.unwrap().label().as_str(), "Todo");
+}
+
+#[test]
+fn rename_ignored_by_a_trigger_is_not_stored() {
+    let path = db_path("rename_ignored");
+    apply(
+        &path,
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+           INSERT INTO c VALUES ('a', 'A');
+           CREATE TRIGGER c_ignore BEFORE UPDATE ON c
+             BEGIN SELECT RAISE(IGNORE); END;",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        db.rename_choice("c", &ChoiceId::new("a"), "B").unwrap_err(),
+        RenameChoiceError::NotStored
+    );
+    assert_eq!(labels(&db.choices("c").unwrap()), ["A"]);
+}
+
+#[test]
+fn rename_does_not_change_the_other_columns() {
+    let path = db_path("rename_other_columns");
+    apply(
+        &path,
+        &[
+            "CREATE TABLE c (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL, extra TEXT);
+           INSERT INTO c VALUES ('a', 'A', 'x'), ('b', 'B', 'y');",
+        ],
+    );
+    let db = Database::open(&path).unwrap();
+    db.rename_choice("c", &ChoiceId::new("a"), "Z").unwrap();
+    let rows: String = query_one(
+        &path,
+        "SELECT group_concat(id || label || extra, ',') FROM (SELECT * FROM c ORDER BY id)",
+    );
+    assert_eq!(rows, "aZx,bBy");
 }
 
 #[test]
