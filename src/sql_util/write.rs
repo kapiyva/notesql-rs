@@ -59,7 +59,7 @@ impl ColumnValue {
     }
 }
 
-// OR ABORT の理由は choice::save と同じ
+// OR ABORT にする。カラムの ON CONFLICT REPLACE で既存の行が消えるのを防ぐためで、トリガーの中の OR IGNORE もエラーになる
 pub(crate) fn insert(
     conn: &Connection,
     table: &str,

@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::catalog::TableName;
 use crate::error::InternalSqliteError;
-use crate::sql_util::quote_identifier;
+use crate::sql_util::{self, ColumnValues, quote_identifier};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice {
@@ -27,10 +27,6 @@ impl Choice {
 
     pub fn label(&self) -> &Label {
         &self.label
-    }
-
-    pub(crate) fn with_label(self, label: Label) -> Self {
-        Self { label, ..self }
     }
 }
 
@@ -65,19 +61,24 @@ pub(crate) fn select_one(
     row.transpose().map_err(ReadChoiceError::InvalidRow)
 }
 
-// OR ABORT にする。カラムの ON CONFLICT REPLACE で既存の行が消えるのを防ぐためで、トリガーの中の OR IGNORE もエラーになる
-pub(crate) fn save(
+pub(crate) fn insert(
     conn: &Connection,
     table: &TableName,
     choice: &Choice,
 ) -> Result<(), InternalSqliteError> {
-    let sql = format!(
-        "INSERT OR ABORT INTO {} (id, label) VALUES (?1, ?2) \
-         ON CONFLICT (id) DO UPDATE SET label = excluded.label",
-        quote_identifier(table.as_str())
-    );
-    conn.execute(&sql, [choice.id.as_str(), choice.label.as_str()])?;
-    Ok(())
+    let values = ColumnValues::new()
+        .set("id", choice.id.as_str().to_owned())
+        .set("label", choice.label.as_str().to_owned());
+    sql_util::insert(conn, table.as_str(), &values)
+}
+
+pub(crate) fn update(
+    conn: &Connection,
+    table: &TableName,
+    choice: &Choice,
+) -> Result<usize, InternalSqliteError> {
+    let values = ColumnValues::new().set("label", choice.label.as_str().to_owned());
+    sql_util::update(conn, table.as_str(), choice.id.as_str(), &values)
 }
 
 pub(crate) fn delete(
