@@ -25,9 +25,9 @@ CREATE TABLE IF NOT EXISTS todo_tag (
 );
 
 CREATE TABLE IF NOT EXISTS todo_task_tag (
-    task TEXT NOT NULL REFERENCES todo_task(id) ON DELETE CASCADE,
-    tag  TEXT NOT NULL REFERENCES todo_tag(id)  ON DELETE CASCADE,
-    PRIMARY KEY (task, tag)
+    owner TEXT NOT NULL REFERENCES todo_task(id) ON DELETE CASCADE,
+    tag   TEXT NOT NULL REFERENCES todo_tag(id)  ON DELETE CASCADE,
+    PRIMARY KEY (owner, tag)
 );
 
 CREATE TABLE IF NOT EXISTS todo_meta (

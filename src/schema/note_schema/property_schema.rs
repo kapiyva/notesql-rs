@@ -1,5 +1,5 @@
 use super::ScalarType;
-use crate::schema::{ColumnName, PropertyName, TableName};
+use crate::schema::{PropertyName, TableName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertySchema {
@@ -36,16 +36,29 @@ pub enum PropertyKind {
 }
 
 impl PropertyKind {
-    pub(crate) fn owner_column(&self) -> Option<&OwnerColumn> {
+    pub(crate) fn is_multiple(&self) -> bool {
+        matches!(
+            self,
+            Self::Choice {
+                cardinality: Cardinality::Multiple { .. },
+                ..
+            } | Self::Relation {
+                cardinality: Cardinality::Multiple { .. },
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn junction_table(&self) -> Option<&TableName> {
         match self {
             Self::Choice {
-                cardinality: Cardinality::Multiple(owner),
+                cardinality: Cardinality::Multiple { junction_table },
                 ..
             }
             | Self::Relation {
-                cardinality: Cardinality::Multiple(owner),
+                cardinality: Cardinality::Multiple { junction_table },
                 ..
-            } => Some(owner),
+            } => Some(junction_table),
             _ => None,
         }
     }
@@ -55,43 +68,22 @@ impl PropertyKind {
 #[non_exhaustive]
 pub enum Cardinality {
     Single,
-    Multiple(OwnerColumn),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnerColumn {
-    junction_table: TableName,
-    name: ColumnName,
-}
-
-impl OwnerColumn {
-    pub(crate) fn new(junction_table: TableName, name: ColumnName) -> Self {
-        Self {
-            junction_table,
-            name,
-        }
-    }
-
-    pub fn junction_table(&self) -> &TableName {
-        &self.junction_table
-    }
-
-    pub fn name(&self) -> &ColumnName {
-        &self.name
-    }
+    Multiple { junction_table: TableName },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn owner() -> OwnerColumn {
-        OwnerColumn::new(TableName::new("task_tag"), ColumnName::new("task"))
+    fn junction_table() -> TableName {
+        TableName::new("task_tag")
     }
 
     #[test]
-    fn multiple_choice_and_relation_have_an_owner_column() {
-        let multiple = || Cardinality::Multiple(owner());
+    fn multiple_choice_and_relation_are_multiple_and_have_a_junction_table() {
+        let multiple = || Cardinality::Multiple {
+            junction_table: junction_table(),
+        };
         let table = || TableName::new("tag");
         let choice = PropertyKind::Choice {
             table: table(),
@@ -101,12 +93,14 @@ mod tests {
             table: table(),
             cardinality: multiple(),
         };
-        assert_eq!(choice.owner_column(), Some(&owner()));
-        assert_eq!(relation.owner_column(), Some(&owner()));
+        assert!(choice.is_multiple());
+        assert!(relation.is_multiple());
+        assert_eq!(choice.junction_table(), Some(&junction_table()));
+        assert_eq!(relation.junction_table(), Some(&junction_table()));
     }
 
     #[test]
-    fn single_choice_relation_and_value_have_no_owner_column() {
+    fn single_choice_relation_and_value_are_not_multiple_and_have_no_junction_table() {
         let table = || TableName::new("tag");
         let single = [
             PropertyKind::Choice {
@@ -120,7 +114,8 @@ mod tests {
             PropertyKind::Scalar(ScalarType::Text),
         ];
         for kind in single {
-            assert_eq!(kind.owner_column(), None);
+            assert!(!kind.is_multiple());
+            assert_eq!(kind.junction_table(), None);
         }
     }
 }

@@ -24,9 +24,9 @@ const ALL_KINDS: &str = "
         body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         due_at TEXT, due_date TEXT, memo TEXT DEFAULT 'default memo', score REAL, anything,
         state TEXT REFERENCES status(id), parent TEXT REFERENCES task(id));
-    CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+    CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id),
         tag TEXT NOT NULL REFERENCES tag(id));
-    CREATE TABLE task_link (task TEXT NOT NULL REFERENCES task(id),
+    CREATE TABLE task_link (owner TEXT NOT NULL REFERENCES task(id),
         related TEXT NOT NULL REFERENCES task(id));
     INSERT INTO status VALUES ('open', 'Open');
     INSERT INTO tag VALUES ('a', 'A'), ('b', 'B');
@@ -330,7 +330,7 @@ fn awkward_names_and_values_are_written_as_given() {
         "CREATE TABLE \"tag-1\" (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
          CREATE TABLE \"{t}\" (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL, \"{c}\" TEXT);
-         CREATE TABLE \"{j}\" (\"own er\" TEXT NOT NULL REFERENCES \"{t}\"(id),
+         CREATE TABLE \"{j}\" (owner TEXT NOT NULL REFERENCES \"{t}\"(id),
             \"tag-1\" TEXT NOT NULL REFERENCES \"tag-1\"(id));
          INSERT INTO \"tag-1\" VALUES ('it''s', 'x');",
         t = table.replace('"', "\"\""),
@@ -608,8 +608,8 @@ fn dump(path: &Path) -> Vec<String> {
         .prepare(
             "SELECT 'task ' || quote(id) || quote(title) || quote(body) || quote(updated_at)
                  || quote(memo) || quote(state) FROM task
-             UNION ALL SELECT 'tag ' || quote(task) || quote(tag) || quote(extra) FROM task_tag
-             UNION ALL SELECT 'link ' || quote(task) || quote(related) FROM task_link
+             UNION ALL SELECT 'tag ' || quote(owner) || quote(tag) || quote(extra) FROM task_tag
+             UNION ALL SELECT 'link ' || quote(owner) || quote(related) FROM task_link
              ORDER BY 1",
         )
         .unwrap();
@@ -622,7 +622,7 @@ fn dump(path: &Path) -> Vec<String> {
 fn tag_rows(path: &Path, id: &str) -> Vec<(String, Option<String>)> {
     let conn = Connection::open(path).unwrap();
     let mut stmt = conn
-        .prepare("SELECT tag, extra FROM task_tag WHERE task = ?1 ORDER BY tag")
+        .prepare("SELECT tag, extra FROM task_tag WHERE owner = ?1 ORDER BY tag")
         .unwrap();
     stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))
         .unwrap()
@@ -787,7 +787,7 @@ fn the_stored_spelling_of_the_id_is_used_for_the_junction() {
         CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
         CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE, title TEXT,
             body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+        CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id),
             tag TEXT NOT NULL REFERENCES tag(id));
         INSERT INTO tag VALUES ('a', 'A'), ('b', 'B');
         INSERT INTO task VALUES ('Abc', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z');
@@ -798,40 +798,25 @@ fn the_stored_spelling_of_the_id_is_used_for_the_junction() {
     assert_eq!(note.id(), &n("Abc"));
     assert_eq!(value_of(&note, "tag"), choices(&["a", "b"]));
     assert_eq!(count(&path, "task_tag"), 2);
-    let owners: i64 = query(&path, "SELECT count(*) FROM task_tag WHERE task = 'Abc'");
+    let owners: i64 = query(&path, "SELECT count(*) FROM task_tag WHERE owner = 'Abc'");
     assert_eq!(owners, 2);
 }
 
 #[test]
-fn the_later_property_in_schema_order_wins_for_a_link_to_itself() {
+fn a_note_can_link_to_itself_and_clear_the_link() {
     let (db, path) = open_for_update("self_link");
-    let me = || vec!["n1"];
-
-    let first = patch(&db, "task")
-        .set("related", me())
-        .unwrap()
-        .clear("task")
-        .unwrap();
-    let note = db.update_note(&n("n1"), &first).unwrap();
-    assert_eq!(value_of(&note, "related"), PropertyValue::Relations(vec![]));
-    assert_eq!(value_of(&note, "task"), PropertyValue::Relations(vec![]));
-    assert_eq!(count(&path, "task_link"), 0);
-
-    let second = patch(&db, "task")
-        .set("task", me())
-        .unwrap()
-        .clear("related")
-        .unwrap();
-    let note = db.update_note(&n("n1"), &second).unwrap();
-    assert_eq!(
-        value_of(&note, "task"),
-        PropertyValue::Relations(vec![n("n1")])
-    );
+    let set = patch(&db, "task").set("related", vec!["n1"]).unwrap();
+    let note = db.update_note(&n("n1"), &set).unwrap();
     assert_eq!(
         value_of(&note, "related"),
         PropertyValue::Relations(vec![n("n1")])
     );
     assert_eq!(count(&path, "task_link"), 1);
+
+    let clear = patch(&db, "task").clear("related").unwrap();
+    let note = db.update_note(&n("n1"), &clear).unwrap();
+    assert_eq!(value_of(&note, "related"), PropertyValue::Relations(vec![]));
+    assert_eq!(count(&path, "task_link"), 0);
 }
 
 #[test]
@@ -1011,7 +996,7 @@ fn a_column_conflict_clause_does_not_replace_the_junction_row_of_another_note() 
         CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
         CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+        CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id),
             tag TEXT NOT NULL UNIQUE ON CONFLICT REPLACE REFERENCES tag(id));
         INSERT INTO tag VALUES ('a', 'A');
         INSERT INTO task VALUES
@@ -1024,7 +1009,7 @@ fn a_column_conflict_clause_does_not_replace_the_junction_row_of_another_note() 
         panic!("expected a sqlite error");
     };
     assert_eq!(err.kind(), &SqliteErrorKind::UniqueViolation);
-    assert_eq!(query::<String>(&path, "SELECT task FROM task_tag"), "n1");
+    assert_eq!(query::<String>(&path, "SELECT owner FROM task_tag"), "n1");
 }
 
 #[test]
@@ -1033,7 +1018,7 @@ fn ids_that_differ_only_in_case_are_distinct_in_a_nocase_junction_column() {
         CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
         CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+        CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id),
             tag TEXT NOT NULL COLLATE NOCASE REFERENCES tag(id));
         INSERT INTO tag VALUES ('a', 'lower'), ('A', 'upper');
         INSERT INTO task VALUES ('n1', NULL, '', '2000-01-01T00:00:00Z', '2000-01-01T00:00:00Z');
@@ -1085,7 +1070,7 @@ const DELETE_SCHEMA: &str = "
     CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
         parent TEXT REFERENCES task(id) ON DELETE SET NULL);
-    CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+    CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
         tag TEXT NOT NULL REFERENCES tag(id));
     CREATE TABLE log (id TEXT PRIMARY KEY NOT NULL, task TEXT REFERENCES task(id));
     CREATE TABLE audit (id TEXT PRIMARY KEY NOT NULL,
@@ -1107,7 +1092,7 @@ fn deleting_a_note_cascades_to_junction_rows_and_sets_null_on_references() {
     db.delete_note("task", &n("n1")).unwrap();
     assert_eq!(task_ids(&path), "child,n2");
     assert_eq!(count(&path, "task_tag"), 1);
-    let owner: String = query(&path, "SELECT task FROM task_tag");
+    let owner: String = query(&path, "SELECT owner FROM task_tag");
     assert_eq!(owner, "n2");
     let parent_is_null: bool = query(&path, "SELECT parent IS NULL FROM task WHERE id = 'child'");
     assert!(parent_is_null);

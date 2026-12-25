@@ -10,14 +10,6 @@ pub(super) struct ReferenceColumn {
 }
 
 impl ReferenceColumn {
-    pub(super) fn references(&self, note: &TableName) -> bool {
-        matches!(&self.target, ReferenceTarget::Note(target) if target == note)
-    }
-
-    pub(super) fn references_any_note(&self) -> bool {
-        matches!(self.target, ReferenceTarget::Note(_))
-    }
-
     pub(super) fn to_property_schema(&self, cardinality: Cardinality) -> PropertySchema {
         PropertySchema::new(
             PropertyName::new(self.name.as_str()),
@@ -68,7 +60,6 @@ pub(super) fn find_reference_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::OwnerColumn;
     use crate::schema::raw_table::RawTable;
     use crate::schema::raw_table::test_support::{choice, foreign_key, note};
 
@@ -181,16 +172,17 @@ mod tests {
 
     #[test]
     fn to_property_schema_keeps_name_and_target_with_given_cardinality() {
-        let owner_column = OwnerColumn::new(TableName::new("task_tag"), ColumnName::new("task"));
-        let property = reference("tag", choice_target("tag"))
-            .to_property_schema(Cardinality::Multiple(owner_column.clone()));
+        let multiple = || Cardinality::Multiple {
+            junction_table: TableName::new("task_tag"),
+        };
+        let property = reference("tag", choice_target("tag")).to_property_schema(multiple());
         assert_eq!(
             property,
             PropertySchema::new(
                 PropertyName::new("tag"),
                 PropertyKind::Choice {
                     table: TableName::new("tag"),
-                    cardinality: Cardinality::Multiple(owner_column),
+                    cardinality: multiple(),
                 }
             )
         );

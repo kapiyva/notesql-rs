@@ -200,7 +200,7 @@ mod tests {
                 "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
                  CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-                 CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id), tag TEXT NOT NULL REFERENCES tag(id));
+                 CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id), tag TEXT NOT NULL REFERENCES tag(id));
                  INSERT INTO task VALUES ('t1', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');",
             )
             .unwrap();
@@ -225,7 +225,7 @@ mod tests {
         let selects: Vec<usize> = (0..statements.len())
             .filter(|&i| statements[i].starts_with("SELECT"))
             .collect();
-        assert!(!selects.is_empty());
+        assert!(selects.iter().any(|&i| statements[i].contains("task_tag")));
         assert!(
             selects.iter().all(|&i| start < i && i < end),
             "{statements:?}"

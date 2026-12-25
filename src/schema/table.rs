@@ -1,7 +1,8 @@
 use rusqlite::Connection;
 
 use super::{
-    Cardinality, OwnerColumn, PropertyKind, PropertyName, PropertySchema, ScalarType, TableName,
+    Cardinality, JUNCTION_OWNER_COLUMN, PropertyKind, PropertyName, PropertySchema, ScalarType,
+    TableName,
 };
 use crate::error::InternalSqliteError;
 use crate::sql_util::quote_identifier;
@@ -68,8 +69,8 @@ pub(crate) fn add_property(
                 );
                 add_column(conn, table, property.name(), &declaration)
             }
-            Cardinality::Multiple(owner) => {
-                create_junction_table(conn, table, owner, property.name(), target)
+            Cardinality::Multiple { junction_table } => {
+                create_junction_table(conn, junction_table, table, property.name(), target)
             }
         },
     }
@@ -98,8 +99,8 @@ fn add_column(
 
 fn create_junction_table(
     conn: &Connection,
+    junction_table: &TableName,
     owner_table: &TableName,
-    owner: &OwnerColumn,
     other_column: &PropertyName,
     other_table: &TableName,
 ) -> Result<(), InternalSqliteError> {
@@ -112,10 +113,10 @@ fn create_junction_table(
     };
     let sql = format!(
         "CREATE TABLE {} ({}, {}, PRIMARY KEY ({}, {}))",
-        quote_identifier(owner.junction_table().as_str()),
-        declaration(owner.name().as_str(), owner_table),
+        quote_identifier(junction_table.as_str()),
+        declaration(JUNCTION_OWNER_COLUMN, owner_table),
         declaration(other_column.as_str(), other_table),
-        quote_identifier(owner.name().as_str()),
+        quote_identifier(JUNCTION_OWNER_COLUMN),
         quote_identifier(other_column.as_str())
     );
     Ok(conn.execute_batch(&sql)?)
@@ -124,7 +125,7 @@ fn create_junction_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{Catalog, NewProperty, NewRelations, RawTables};
+    use crate::schema::{Catalog, NewProperty, RawTables};
 
     fn table(name: &str) -> TableName {
         TableName::new(name)
@@ -162,11 +163,6 @@ mod tests {
 
     #[test]
     fn added_property_is_read_back_equal_for_every_kind() {
-        let relations = NewProperty::relations(NewRelations {
-            property: "rel",
-            target_table: "N",
-            reverse_property: "back",
-        });
         let properties = [
             NewProperty::text("a"),
             NewProperty::number("b"),
@@ -175,21 +171,20 @@ mod tests {
             NewProperty::choice("e", "C"),
             NewProperty::choices("f", "C"),
             NewProperty::relation("g", "N"),
-            relations,
+            NewProperty::relations("h", "N"),
         ];
         for property in properties {
             let property = property.unwrap();
             let conn = Connection::open_in_memory().unwrap();
             create_note_table(&conn, &table("n")).unwrap();
             create_choice_table(&conn, &table("c")).unwrap();
-            let expected = property.to_property_schema(&table("n"));
+            let expected = property
+                .to_property_schema(&table("n"), &read(&conn))
+                .unwrap();
             add_property(&conn, &table("n"), &expected).unwrap();
             let catalog = read(&conn);
             let stored = catalog.find_note_schema("n").unwrap().properties();
             assert!(stored.contains(&expected), "{property:?}: {stored:?}");
-            if let Some(reverse) = property.to_reverse_property_schema(&table("n")) {
-                assert!(stored.contains(&reverse), "{property:?}: {stored:?}");
-            }
         }
     }
 }

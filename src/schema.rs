@@ -8,9 +8,12 @@ mod note_schema;
 mod raw_table;
 
 pub use catalog::Catalog;
-pub use name::{ColumnName, PropertyName, TableName};
-pub use new_property::{NewProperty, NewPropertyError, NewRelations};
-pub use note_schema::{
-    Cardinality, NoteSchema, OwnerColumn, PropertyKind, PropertySchema, ScalarType,
-};
+pub use name::{PropertyName, TableName};
+pub(crate) use new_property::TargetTableError;
+pub use new_property::{NewProperty, NewPropertyError};
+pub use note_schema::{Cardinality, NoteSchema, PropertyKind, PropertySchema, ScalarType};
 pub(crate) use raw_table::RawTables;
+
+use self::name::ColumnName;
+
+pub(crate) const JUNCTION_OWNER_COLUMN: &str = "owner";

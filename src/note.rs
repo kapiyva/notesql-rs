@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use self::property::text_of;
 use crate::error::InternalSqliteError;
 use crate::scalar::{FormattedText, Timestamp};
-use crate::schema::{NoteSchema, OwnerColumn, PropertyName, PropertySchema, TableName};
+use crate::schema::{JUNCTION_OWNER_COLUMN, NoteSchema, PropertyName, PropertySchema, TableName};
 use crate::sql_util::{self, ColumnValues, quote_identifier, quote_literal};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -175,7 +175,7 @@ fn write_junctions(
     properties: &HashMap<PropertyName, PropertyValue>,
 ) -> Result<(), InternalSqliteError> {
     for property_schema in schema.properties() {
-        let Some(owner) = property_schema.kind().owner_column() else {
+        let Some(junction_table) = property_schema.kind().junction_table() else {
             continue;
         };
         let Some(ids) = properties
@@ -188,7 +188,7 @@ fn write_junctions(
             conn,
             schema.table(),
             id,
-            owner,
+            junction_table,
             property_schema.name(),
             &ids,
         )?;
@@ -201,12 +201,12 @@ fn write_junction(
     conn: &Connection,
     table: &TableName,
     id: &NoteId,
-    owner: &OwnerColumn,
+    junction_table: &TableName,
     target: &PropertyName,
     ids: &[&str],
 ) -> Result<(), InternalSqliteError> {
-    let junction = quote_identifier(owner.junction_table().as_str());
-    let owner = quote_identifier(owner.name().as_str());
+    let junction = quote_identifier(junction_table.as_str());
+    let owner = quote_identifier(JUNCTION_OWNER_COLUMN);
     let target = quote_identifier(target.as_str());
     let note = quote_identifier(table.as_str());
     let literals = ids.iter().map(|id| quote_literal(id)).collect::<Vec<_>>();
@@ -271,7 +271,7 @@ fn id_param<'a>(id: &'a Option<&'a str>) -> Vec<(&'static str, &'a dyn ToSql)> {
 fn column_properties(properties: &[PropertySchema]) -> impl Iterator<Item = &PropertySchema> {
     properties
         .iter()
-        .filter(|property_schema| property_schema.kind().owner_column().is_none())
+        .filter(|property_schema| !property_schema.kind().is_multiple())
 }
 
 fn notes_sql(table: &TableName, properties: &[PropertySchema], id: Option<&NoteId>) -> String {
@@ -391,12 +391,12 @@ fn junctions_sql(
         Some(_) => " AND n.\"id\" = :id",
         None => "",
     };
-    let to_select = |(property_schema, owner_column): (&PropertySchema, &OwnerColumn)| {
+    let to_select = |(property_schema, junction_table): (&PropertySchema, &TableName)| {
         let label = quote_literal(property_schema.name().as_str());
         let target = quote_identifier(property_schema.name().as_str());
-        let junction = quote_identifier(owner_column.junction_table().as_str());
+        let junction = quote_identifier(junction_table.as_str());
         let note = quote_identifier(table.as_str());
-        let owner = format!("j.{}", quote_identifier(owner_column.name().as_str()));
+        let owner = format!("j.{}", quote_identifier(JUNCTION_OWNER_COLUMN));
         format!(
             "SELECT {label} AS property, n.\"id\" AS owner_id, j.{target} AS target_id \
              FROM {junction} j JOIN {note} n ON n.\"id\" = {owner} \
@@ -405,7 +405,7 @@ fn junctions_sql(
     };
     let selects: Vec<String> = properties
         .iter()
-        .filter_map(|p| Some((p, p.kind().owner_column()?)))
+        .filter_map(|p| Some((p, p.kind().junction_table()?)))
         .map(to_select)
         .collect();
     // 値の順序が、他のプロパティの列の照合順序に左右されないようにする
@@ -435,9 +435,9 @@ mod test_support {
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             due_at TEXT, due_date TEXT, memo TEXT, score REAL, anything,
             state TEXT REFERENCES status(id), parent TEXT REFERENCES task(id));
-        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+        CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id),
             tag TEXT NOT NULL REFERENCES tag(id));
-        CREATE TABLE task_link (task TEXT NOT NULL REFERENCES task(id),
+        CREATE TABLE task_link (owner TEXT NOT NULL REFERENCES task(id),
             related TEXT NOT NULL REFERENCES task(id));";
 
     pub(super) fn schema() -> NoteSchema {
@@ -463,7 +463,7 @@ mod tests {
 
     use super::*;
     use crate::choice::ChoiceId;
-    use crate::schema::{Catalog, ColumnName, RawTables};
+    use crate::schema::{Catalog, RawTables};
 
     fn text(value: &str) -> SqlValue {
         SqlValue::Text(value.to_owned())
@@ -697,9 +697,9 @@ mod tests {
         CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
         CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL, due REAL);
-        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+        CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
             tag TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE);
-        CREATE TABLE task_link (task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+        CREATE TABLE task_link (owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
             related TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE);
         INSERT INTO tag VALUES ('a', 'A'), ('b', 'B');
         INSERT INTO task VALUES
@@ -769,19 +769,15 @@ mod tests {
         CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
         CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL, \"my col\" TEXT DEFAULT 'dflt');
-        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id), tag TEXT, extra TEXT);
+        CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id), tag TEXT, extra TEXT);
         INSERT INTO tag VALUES ('a', 'A'), ('b', 'B'), ('c', 'C');
         INSERT INTO task VALUES
             ('t1', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL),
             ('t2', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);";
 
-    fn owner(junction_table: &str) -> OwnerColumn {
-        OwnerColumn::new(TableName::new(junction_table), ColumnName::new("task"))
-    }
-
     fn junction_rows(conn: &Connection) -> Vec<(String, Option<String>, Option<String>)> {
         let mut stmt = conn
-            .prepare("SELECT task, tag, extra FROM task_tag ORDER BY rowid")
+            .prepare("SELECT owner, tag, extra FROM task_tag ORDER BY rowid")
             .unwrap();
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .unwrap()
@@ -810,7 +806,7 @@ mod tests {
             conn,
             &TableName::new("task"),
             &NoteId::new(id),
-            &owner(junction_table),
+            &TableName::new(junction_table),
             &PropertyName::new("tag"),
             ids,
         )
@@ -880,7 +876,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL);
-            CREATE TABLE task_tag (task TEXT NOT NULL, tag TEXT, extra TEXT);
+            CREATE TABLE task_tag (owner TEXT NOT NULL, tag TEXT, extra TEXT);
             INSERT INTO task VALUES ('t1');",
         )
         .unwrap();
@@ -896,7 +892,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL);
-             CREATE TABLE targets (task TEXT NOT NULL, tag TEXT);
+             CREATE TABLE targets (owner TEXT NOT NULL, tag TEXT);
              INSERT INTO task VALUES ('t1');
              INSERT INTO targets VALUES ('t1', 'a');",
         )
@@ -917,7 +913,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE);
-             CREATE TABLE task_tag (task TEXT NOT NULL, tag TEXT, extra TEXT);
+             CREATE TABLE task_tag (owner TEXT NOT NULL, tag TEXT, extra TEXT);
              INSERT INTO task VALUES ('Abc'), ('other');
              INSERT INTO task_tag VALUES ('ABC', 'a', 'x'), ('ABC', 'b', 'y'), ('other', 'b', 'z');",
         )
@@ -1064,14 +1060,6 @@ mod tests {
         );
     }
 
-    const ORDER_SCHEMA: &str = "
-        CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
-            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, a TEXT, b TEXT, c TEXT);
-        CREATE TABLE task_link (task TEXT NOT NULL REFERENCES task(id),
-            related TEXT NOT NULL REFERENCES task(id));
-        INSERT INTO task VALUES ('t1', NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
-            NULL, NULL, NULL);";
-
     #[test]
     fn only_properties_with_a_column_value_become_columns() {
         let properties = HashMap::from([
@@ -1088,31 +1076,5 @@ mod tests {
                 ("due", SqlValue::Null)
             ])
         );
-    }
-
-    #[test]
-    fn junctions_are_written_in_the_schema_order() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(ORDER_SCHEMA).unwrap();
-        let schema = task_schema(&conn);
-        let id = NoteId::new("t1");
-        let count = |conn: &Connection| -> i64 {
-            conn.query_row("SELECT count(*) FROM task_link", [], |row| row.get(0))
-                .unwrap()
-        };
-        let related_then_clear_task = NotePatch::new(&schema)
-            .set("related", ["t1"])
-            .unwrap()
-            .clear("task")
-            .unwrap();
-        update(&conn, &id, &related_then_clear_task).unwrap();
-        assert_eq!(count(&conn), 0);
-        let task_then_clear_related = NotePatch::new(&schema)
-            .set("task", ["t1"])
-            .unwrap()
-            .clear("related")
-            .unwrap();
-        update(&conn, &id, &task_then_clear_related).unwrap();
-        assert_eq!(count(&conn), 1);
     }
 }
