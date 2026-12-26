@@ -230,7 +230,7 @@ fn delete_unknown_id_is_not_found() {
 const TASK: &str = "INSERT INTO todo_task (id, body, created_at, updated_at, status)
     VALUES ('t1', 'b', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'open');
     INSERT INTO todo_tag (id, label) VALUES ('g1', 'work');
-    INSERT INTO todo_task_tag (task, tag) VALUES ('t1', 'g1');";
+    INSERT INTO todo_task_tag (owner, tag) VALUES ('t1', 'g1');";
 
 #[test]
 fn deleting_status_nulls_reference_and_keeps_updated_at() {

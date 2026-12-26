@@ -1,7 +1,9 @@
 use super::{Database, connection};
 use crate::error::{InternalSqliteError, SqliteError};
 use crate::schema::table;
-use crate::schema::{Catalog, NewProperty, NoteSchema, PropertyName, PropertySchema, TableName};
+use crate::schema::{
+    Catalog, NewProperty, NoteSchema, PropertyName, PropertySchema, TableName, TargetTableError,
+};
 
 impl Database {
     pub fn create_choice_table(&self, name: &str) -> Result<TableName, CreateChoiceTableError> {
@@ -36,7 +38,6 @@ impl Database {
         })
     }
 
-    /// relations は相手のノートテーブルにも reverse_property を足し、返すのは note_table のスキーマ
     pub fn add_property(
         &self,
         note_table: &str,
@@ -46,24 +47,14 @@ impl Database {
         let schema = catalog
             .find_note_schema(note_table)
             .ok_or_else(|| AddPropertyError::NotNoteTable(note_table.to_owned()))?;
-        let target = find_target(&catalog, &property)?;
-        let added = property.to_property_schema(schema.table());
-        let reverse = property.to_reverse_property_schema(schema.table());
+        let added = property.to_property_schema(schema.table(), &catalog)?;
         if schema.find_property(property.name()).is_some() {
             return Err(AddPropertyError::PropertyExists {
                 table: schema.table().clone(),
                 property: property.name().clone(),
             });
         }
-        if let (Some(target), Some(reverse)) = (target, &reverse)
-            && target.find_property(reverse.name()).is_some()
-        {
-            return Err(AddPropertyError::PropertyExists {
-                table: target.table().clone(),
-                property: reverse.name().clone(),
-            });
-        }
-        if let Some(junction) = added.kind().owner_column().map(|c| c.junction_table())
+        if let Some(junction) = added.kind().junction_table()
             && table::name_exists(&self.conn, junction)?
         {
             return Err(AddPropertyError::JunctionTableExists(junction.clone()));
@@ -71,16 +62,7 @@ impl Database {
         connection::with_savepoint(&self.conn, || {
             table::add_property(&self.conn, schema.table(), &added)?;
             let catalog = self.current_catalog()?;
-            let stored = stored_schema(&catalog, schema.table(), &added);
-            let reverse_stored = match (target, &reverse) {
-                (Some(target), Some(reverse)) => {
-                    stored_schema(&catalog, target.table(), reverse).is_some()
-                }
-                _ => true,
-            };
-            stored
-                .filter(|_| reverse_stored)
-                .ok_or(AddPropertyError::NotStored)
+            stored_schema(&catalog, schema.table(), &added).ok_or(AddPropertyError::NotStored)
         })
     }
 }
@@ -151,23 +133,13 @@ impl From<InternalSqliteError> for AddPropertyError {
     }
 }
 
-fn find_target<'a>(
-    catalog: &'a Catalog,
-    property: &NewProperty,
-) -> Result<Option<&'a NoteSchema>, AddPropertyError> {
-    if let Some(choice_table) = property.choice_table() {
-        catalog
-            .find_choice_table(choice_table.as_str())
-            .ok_or_else(|| AddPropertyError::NotChoiceTable(choice_table.clone()))?;
+impl From<TargetTableError> for AddPropertyError {
+    fn from(err: TargetTableError) -> Self {
+        match err {
+            TargetTableError::NotChoiceTable(table) => Self::NotChoiceTable(table),
+            TargetTableError::NotNoteTable(table) => Self::NotTargetNoteTable(table),
+        }
     }
-    property
-        .note_table()
-        .map(|note_table| {
-            catalog
-                .find_note_schema(note_table.as_str())
-                .ok_or_else(|| AddPropertyError::NotTargetNoteTable(note_table.clone()))
-        })
-        .transpose()
 }
 
 fn stored_schema(

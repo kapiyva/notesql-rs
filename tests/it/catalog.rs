@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use notesql::Database;
 use notesql::schema::{Cardinality, PropertyKind, ScalarType, TableName};
 
+use super::support;
+
 const BASIC: &str = include_str!("fixtures/basic.sql");
 const TODO: &str = include_str!("fixtures/todo.sql");
 const DIARY: &str = include_str!("fixtures/diary.sql");
@@ -298,18 +300,14 @@ fn kind_of<'a>(properties: &'a [NameAndKind], name: &str) -> &'a PropertyKind {
     &found.unwrap().1
 }
 
-fn is_multiple_choice(kind: &PropertyKind, target: &str, via: &str, owner: &str) -> bool {
-    matches!(kind, PropertyKind::Choice { table, cardinality: Cardinality::Multiple(owner_column) }
-        if table.as_str() == target
-            && owner_column.junction_table().as_str() == via
-            && owner_column.name().as_str() == owner)
+fn is_multiple_choice(kind: &PropertyKind, target: &str, via: &str) -> bool {
+    matches!(kind, PropertyKind::Choice { table, cardinality: Cardinality::Multiple { junction_table } }
+        if table.as_str() == target && junction_table.as_str() == via)
 }
 
-fn is_multiple_relation(kind: &PropertyKind, target: &str, via: &str, owner: &str) -> bool {
-    matches!(kind, PropertyKind::Relation { table, cardinality: Cardinality::Multiple(owner_column) }
-        if table.as_str() == target
-            && owner_column.junction_table().as_str() == via
-            && owner_column.name().as_str() == owner)
+fn is_multiple_relation(kind: &PropertyKind, target: &str, via: &str) -> bool {
+    matches!(kind, PropertyKind::Relation { table, cardinality: Cardinality::Multiple { junction_table } }
+        if table.as_str() == target && junction_table.as_str() == via)
 }
 
 fn properties_of(db: &Database, table: &str) -> Vec<NameAndKind> {
@@ -362,7 +360,7 @@ fn todo_format_properties() {
     );
     let kind = kind_of(&properties, "tag");
     assert!(
-        is_multiple_choice(kind, "todo_tag", "todo_task_tag", "task"),
+        is_multiple_choice(kind, "todo_tag", "todo_task_tag"),
         "{kind:?}"
     );
 }
@@ -381,7 +379,7 @@ fn diary_format_properties() {
     assert_eq!(kind_of(&properties, "mood"), &scalar(ScalarType::Text));
     let kind = kind_of(&properties, "tag");
     assert!(
-        is_multiple_choice(kind, "diary_tag", "diary_entry_tag", "entry"),
+        is_multiple_choice(kind, "diary_tag", "diary_entry_tag"),
         "{kind:?}"
     );
 }
@@ -408,12 +406,12 @@ fn properties_with_relations_self_links_and_unusual_foreign_keys() {
                  twice TEXT REFERENCES kind(id) REFERENCES project(id), owner TEXT REFERENCES project(id),
                  ref_a TEXT, ref_b TEXT, FOREIGN KEY (ref_a, ref_b) REFERENCES project(id, title)",
             ),
-            "CREATE TABLE task_link (
-                task TEXT NOT NULL REFERENCES task(id),
+            "CREATE TABLE task_related (
+                owner TEXT NOT NULL REFERENCES task(id),
                 related TEXT NOT NULL REFERENCES task(id)
             );
             CREATE TABLE task_project (
-                task TEXT NOT NULL REFERENCES task(id),
+                owner TEXT NOT NULL REFERENCES task(id),
                 project TEXT NOT NULL REFERENCES project(id),
                 note TEXT
             );",
@@ -431,9 +429,8 @@ fn properties_with_relations_self_links_and_unusual_foreign_keys() {
             "owner",
             "ref_a",
             "ref_b",
-            "related",
-            "task",
-            "project"
+            "project",
+            "related"
         ]
     );
     let single_valued = [
@@ -449,21 +446,93 @@ fn properties_with_relations_self_links_and_unusual_foreign_keys() {
         assert_eq!(kind_of(&properties, name), &expected, "{name}");
     }
     let expected = [
-        ("related", "task", "task_link", "task"),
-        ("task", "task", "task_link", "related"),
-        ("project", "project", "task_project", "task"),
+        ("related", "task", "task_related"),
+        ("project", "project", "task_project"),
     ];
-    for (name, target, via, owner) in expected {
+    for (name, target, via) in expected {
         let kind = kind_of(&properties, name);
-        assert!(is_multiple_relation(kind, target, via, owner), "{kind:?}");
+        assert!(is_multiple_relation(kind, target, via), "{kind:?}");
     }
-    let on_project = properties_of(&db, "project");
-    assert_eq!(property_names(&on_project), ["task"]);
-    let kind = kind_of(&on_project, "task");
-    assert!(
-        is_multiple_relation(kind, "task", "task_project", "project"),
-        "{kind:?}"
+    assert!(properties_of(&db, "project").is_empty());
+}
+
+fn note_table_sql(name: &str) -> String {
+    format!(
+        "CREATE TABLE {name} (
+            id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );"
+    )
+}
+
+fn catalog_after(name: &str, sqls: &[&str]) -> Database {
+    support::open_with("catalog", name, sqls).0
+}
+
+#[test]
+fn junction_without_owner_column_gives_no_property() {
+    let tag = "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);";
+    let db = catalog_after(
+        "no_owner",
+        &[
+            tag,
+            &note_table_sql("task"),
+            "CREATE TABLE task_tag (task REFERENCES task(id), tag REFERENCES tag(id));",
+        ],
     );
+    assert!(properties_of(&db, "task").is_empty());
+}
+
+#[test]
+fn owner_column_name_ignores_ascii_case() {
+    let tag = "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);";
+    let db = catalog_after(
+        "upper_owner",
+        &[
+            tag,
+            &note_table_sql("task"),
+            "CREATE TABLE task_tag (\"OWNER\" REFERENCES task(id), tag REFERENCES tag(id));",
+        ],
+    );
+    let properties = properties_of(&db, "task");
+    assert_eq!(property_names(&properties), ["tag"]);
+    assert!(is_multiple_choice(
+        kind_of(&properties, "tag"),
+        "tag",
+        "task_tag"
+    ));
+}
+
+#[test]
+fn owner_referencing_a_choice_table_gives_no_property() {
+    let tag = "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);";
+    let db = catalog_after(
+        "owner_is_choice",
+        &[
+            tag,
+            &note_table_sql("task"),
+            "CREATE TABLE tag_task (owner REFERENCES tag(id), task REFERENCES task(id));",
+        ],
+    );
+    assert!(properties_of(&db, "task").is_empty());
+}
+
+#[test]
+fn junction_between_the_same_note_table_gives_one_property() {
+    let db = catalog_after(
+        "self_junction",
+        &[
+            &note_table_sql("task"),
+            "CREATE TABLE task_blocker (owner REFERENCES task(id), blocker REFERENCES task(id));",
+        ],
+    );
+    let properties = properties_of(&db, "task");
+    assert_eq!(property_names(&properties), ["blocker"]);
+    assert!(is_multiple_relation(
+        kind_of(&properties, "blocker"),
+        "task",
+        "task_blocker"
+    ));
 }
 
 #[test]
@@ -484,8 +553,8 @@ fn tables_and_junction_properties_are_in_name_order() {
              CREATE TABLE tag_a (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
             &note("note_b"),
             &note("note_a"),
-            "CREATE TABLE link_b (note REFERENCES note_a(id), second REFERENCES tag_b(id));
-             CREATE TABLE link_a (note REFERENCES note_a(id), first REFERENCES tag_a(id));",
+            "CREATE TABLE link_b (owner REFERENCES note_a(id), second REFERENCES tag_b(id));
+             CREATE TABLE link_a (owner REFERENCES note_a(id), first REFERENCES tag_a(id));",
         ],
     );
     let db = Database::open(&path).unwrap();
@@ -498,7 +567,7 @@ fn tables_and_junction_properties_are_in_name_order() {
     let expected = [("first", "tag_a", "link_a"), ("second", "tag_b", "link_b")];
     for (name, target, via) in expected {
         let kind = kind_of(&properties, name);
-        assert!(is_multiple_choice(kind, target, via, "note"), "{kind:?}");
+        assert!(is_multiple_choice(kind, target, via), "{kind:?}");
     }
 }
 
@@ -540,4 +609,19 @@ fn find_note_schema_ignores_ascii_case_and_returns_catalog_spelling() {
     assert_eq!(schema.table().as_str(), "todo_task");
     assert!(catalog.find_note_schema("todo_status").is_none());
     assert!(catalog.find_note_schema("missing").is_none());
+}
+
+#[test]
+fn choice_table_shaped_like_a_junction_is_choice_only() {
+    let db = catalog_after(
+        "choice_like_junction",
+        &[
+            &note_table_sql("task"),
+            "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
+             CREATE TABLE task_tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL,
+                owner TEXT NOT NULL REFERENCES task(id), tag TEXT NOT NULL REFERENCES tag(id));",
+        ],
+    );
+    assert_eq!(names(&db).1, ["tag", "task_tag"]);
+    assert!(properties_of(&db, "task").is_empty());
 }

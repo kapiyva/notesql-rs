@@ -1,7 +1,7 @@
 use super::classified_tables::is_required_note_column;
 use super::{
-    Cardinality, ColumnName, OwnerColumn, PropertyKind, PropertyName, PropertySchema, ScalarType,
-    TableName,
+    Cardinality, Catalog, ColumnName, JUNCTION_OWNER_COLUMN, PropertyKind, PropertyName,
+    PropertySchema, ScalarType, TableName,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,17 +16,7 @@ enum NewPropertyKind {
     Choice(TableName),
     Choices(TableName),
     Relation(TableName),
-    Relations {
-        target_table: TableName,
-        reverse_property: PropertyName,
-    },
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct NewRelations<'a> {
-    pub property: &'a str,
-    pub target_table: &'a str,
-    pub reverse_property: &'a str,
+    Relations(TableName),
 }
 
 impl NewProperty {
@@ -51,102 +41,53 @@ impl NewProperty {
     }
 
     pub fn choices(name: &str, table: &str) -> Result<Self, NewPropertyError> {
-        Self::reference(name, table, NewPropertyKind::Choices)
+        Self::multiple_reference(name, table, NewPropertyKind::Choices)
     }
 
     pub fn relation(name: &str, table: &str) -> Result<Self, NewPropertyError> {
         Self::reference(name, table, NewPropertyKind::Relation)
     }
 
-    pub fn relations(relations: NewRelations) -> Result<Self, NewPropertyError> {
-        let NewRelations {
-            property,
-            target_table,
-            reverse_property,
-        } = relations;
-        let name = checked_name(property, Suffix::None)?;
-        let target_table = checked_table(target_table)?;
-        let reverse_property = checked_name(reverse_property, Suffix::None)?;
-        if name == reverse_property {
-            return Err(NewPropertyError::SameAsReverse(name));
-        }
-        Ok(Self {
-            name,
-            kind: NewPropertyKind::Relations {
-                target_table,
-                reverse_property,
-            },
-        })
+    pub fn relations(name: &str, table: &str) -> Result<Self, NewPropertyError> {
+        Self::multiple_reference(name, table, NewPropertyKind::Relations)
     }
 
     pub(crate) fn name(&self) -> &PropertyName {
         &self.name
     }
 
-    pub(crate) fn choice_table(&self) -> Option<&TableName> {
-        match &self.kind {
-            NewPropertyKind::Choice(table) | NewPropertyKind::Choices(table) => Some(table),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn note_table(&self) -> Option<&TableName> {
-        match &self.kind {
-            NewPropertyKind::Relation(table)
-            | NewPropertyKind::Relations {
-                target_table: table,
-                ..
-            } => Some(table),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn to_property_schema(&self, note_table: &TableName) -> PropertySchema {
+    pub(crate) fn to_property_schema(
+        &self,
+        note_table: &TableName,
+        catalog: &Catalog,
+    ) -> Result<PropertySchema, TargetTableError> {
+        let multiple = || Cardinality::Multiple {
+            junction_table: self.junction_table_name(note_table),
+        };
         let kind = match &self.kind {
             NewPropertyKind::Scalar(scalar_type) => PropertyKind::Scalar(*scalar_type),
             NewPropertyKind::Choice(table) => PropertyKind::Choice {
-                table: table.clone(),
-                cardinality: Cardinality::Single,
-            },
-            NewPropertyKind::Relation(table) => PropertyKind::Relation {
-                table: table.clone(),
+                table: existing_choice_table(catalog, table)?,
                 cardinality: Cardinality::Single,
             },
             NewPropertyKind::Choices(table) => PropertyKind::Choice {
-                table: table.clone(),
-                cardinality: self.multiple(note_table, note_table.as_str()),
+                table: existing_choice_table(catalog, table)?,
+                cardinality: multiple(),
             },
-            NewPropertyKind::Relations {
-                target_table,
-                reverse_property,
-            } => PropertyKind::Relation {
-                table: target_table.clone(),
-                cardinality: self.multiple(note_table, reverse_property.as_str()),
+            NewPropertyKind::Relation(table) => PropertyKind::Relation {
+                table: existing_note_table(catalog, table)?,
+                cardinality: Cardinality::Single,
+            },
+            NewPropertyKind::Relations(table) => PropertyKind::Relation {
+                table: existing_note_table(catalog, table)?,
+                cardinality: multiple(),
             },
         };
-        PropertySchema::new(self.name.clone(), kind)
+        Ok(PropertySchema::new(self.name.clone(), kind))
     }
 
-    pub(crate) fn to_reverse_property_schema(
-        &self,
-        note_table: &TableName,
-    ) -> Option<PropertySchema> {
-        let NewPropertyKind::Relations {
-            reverse_property, ..
-        } = &self.kind
-        else {
-            return None;
-        };
-        let kind = PropertyKind::Relation {
-            table: note_table.clone(),
-            cardinality: self.multiple(note_table, self.name.as_str()),
-        };
-        Some(PropertySchema::new(reverse_property.clone(), kind))
-    }
-
-    fn multiple(&self, note_table: &TableName, owner_column: &str) -> Cardinality {
-        let junction = TableName::new(format!("{}_{}", note_table.as_str(), self.name.as_str()));
-        Cardinality::Multiple(OwnerColumn::new(junction, ColumnName::new(owner_column)))
+    fn junction_table_name(&self, note_table: &TableName) -> TableName {
+        TableName::new(format!("{}_{}", note_table.as_str(), self.name.as_str()))
     }
 
     fn scalar(name: &str, scalar_type: ScalarType) -> Result<Self, NewPropertyError> {
@@ -171,6 +112,17 @@ impl NewProperty {
             kind: kind(checked_table(table)?),
         })
     }
+
+    fn multiple_reference(
+        name: &str,
+        table: &str,
+        kind: fn(TableName) -> NewPropertyKind,
+    ) -> Result<Self, NewPropertyError> {
+        if ColumnName::new(name) == ColumnName::new(JUNCTION_OWNER_COLUMN) {
+            return Err(NewPropertyError::ReservedName(PropertyName::new(name)));
+        }
+        Self::reference(name, table, kind)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -178,12 +130,18 @@ impl NewProperty {
 pub enum NewPropertyError {
     #[error("names must not be empty")]
     EmptyName,
-    #[error("{0} is a fixed column of the note table")]
+    #[error(
+        "{0} is reserved: fixed columns of the note table cannot be property names, and owner cannot name a property with multiple values"
+    )]
     ReservedName(PropertyName),
     #[error("the ending of {0} does not match its kind (_at is a timestamp, _date is a date)")]
     SuffixMismatch(PropertyName),
-    #[error("the property and its reverse property are both named {0}")]
-    SameAsReverse(PropertyName),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetTableError {
+    NotChoiceTable(TableName),
+    NotNoteTable(TableName),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,9 +183,31 @@ fn checked_table(name: &str) -> Result<TableName, NewPropertyError> {
     Ok(TableName::new(name))
 }
 
+fn existing_choice_table(
+    catalog: &Catalog,
+    table: &TableName,
+) -> Result<TableName, TargetTableError> {
+    catalog
+        .find_choice_table(table.as_str())
+        .cloned()
+        .ok_or_else(|| TargetTableError::NotChoiceTable(table.clone()))
+}
+
+fn existing_note_table(
+    catalog: &Catalog,
+    table: &TableName,
+) -> Result<TableName, TargetTableError> {
+    catalog
+        .find_note_schema(table.as_str())
+        .map(|schema| schema.table().clone())
+        .ok_or_else(|| TargetTableError::NotNoteTable(table.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::RawTables;
+    use crate::schema::raw_table::test_support::{choice, note};
 
     type Constructor = fn(&str) -> Result<NewProperty, NewPropertyError>;
 
@@ -272,10 +252,11 @@ mod tests {
     #[test]
     fn reference_names_must_not_end_with_either_suffix() {
         type Construct = fn(&str, &str) -> Result<NewProperty, NewPropertyError>;
-        let constructors: [Construct; 3] = [
+        let constructors: [Construct; 4] = [
             NewProperty::choice,
             NewProperty::choices,
             NewProperty::relation,
+            NewProperty::relations,
         ];
         for construct in constructors {
             assert!(construct("status", "t").is_ok());
@@ -286,22 +267,6 @@ mod tests {
                 );
             }
         }
-        let relations = |property, reverse| {
-            NewProperty::relations(NewRelations {
-                property,
-                target_table: "t",
-                reverse_property: reverse,
-            })
-        };
-        assert!(relations("a", "b").is_ok());
-        assert_eq!(
-            relations("a_at", "b").unwrap_err(),
-            NewPropertyError::SuffixMismatch(named("a_at"))
-        );
-        assert_eq!(
-            relations("a", "b_date").unwrap_err(),
-            NewPropertyError::SuffixMismatch(named("b_date"))
-        );
     }
 
     #[test]
@@ -315,23 +280,26 @@ mod tests {
             assert_eq!(NewProperty::choice(name, "t").unwrap_err(), reserved);
             assert_eq!(NewProperty::choices(name, "t").unwrap_err(), reserved);
             assert_eq!(NewProperty::relation(name, "t").unwrap_err(), reserved);
-            let as_property = NewRelations {
-                property: name,
-                target_table: "t",
-                reverse_property: "r",
-            };
-            assert_eq!(NewProperty::relations(as_property).unwrap_err(), reserved);
-            let as_reverse = NewRelations {
-                property: "p",
-                target_table: "t",
-                reverse_property: name,
-            };
-            assert_eq!(NewProperty::relations(as_reverse).unwrap_err(), reserved);
+            assert_eq!(NewProperty::relations(name, "t").unwrap_err(), reserved);
         }
     }
 
     #[test]
-    fn empty_names_are_rejected_including_table_and_reverse() {
+    fn owner_is_reserved_only_for_multiple_references() {
+        for name in ["owner", "Owner", "OWNER"] {
+            let reserved = NewPropertyError::ReservedName(named(name));
+            assert_eq!(NewProperty::choices(name, "t").unwrap_err(), reserved);
+            assert_eq!(NewProperty::relations(name, "t").unwrap_err(), reserved);
+            assert!(NewProperty::text(name).is_ok());
+            assert!(NewProperty::number(name).is_ok());
+            assert!(NewProperty::choice(name, "t").is_ok());
+            assert!(NewProperty::relation(name, "t").is_ok());
+        }
+        assert!(NewProperty::relations("owner_id", "t").is_ok());
+    }
+
+    #[test]
+    fn empty_names_are_rejected_including_table() {
         let empty = NewPropertyError::EmptyName;
         assert_eq!(NewProperty::text("").unwrap_err(), empty);
         assert_eq!(NewProperty::timestamp("").unwrap_err(), empty);
@@ -339,31 +307,27 @@ mod tests {
         assert_eq!(NewProperty::choice("c", "").unwrap_err(), empty);
         assert_eq!(NewProperty::choices("c", "").unwrap_err(), empty);
         assert_eq!(NewProperty::relation("c", "").unwrap_err(), empty);
-        let relations = |property, target_table, reverse_property| {
-            NewProperty::relations(NewRelations {
-                property,
-                target_table,
-                reverse_property,
-            })
-        };
-        assert_eq!(relations("", "t", "r").unwrap_err(), empty);
-        assert_eq!(relations("p", "", "r").unwrap_err(), empty);
-        assert_eq!(relations("p", "t", "").unwrap_err(), empty);
+        assert_eq!(NewProperty::relations("", "t").unwrap_err(), empty);
+        assert_eq!(NewProperty::relations("p", "").unwrap_err(), empty);
     }
 
     #[test]
-    fn relations_reject_the_same_name_ignoring_ascii_case() {
-        let relations = |property, reverse_property| {
-            NewProperty::relations(NewRelations {
-                property,
-                target_table: "t",
-                reverse_property,
-            })
+    fn to_property_schema_rejects_targets_of_another_kind_or_missing() {
+        let catalog = Catalog::parse(RawTables(vec![note("n", &[], Vec::new()), choice("c")]));
+        let convert = |property: Result<NewProperty, NewPropertyError>| {
+            property
+                .unwrap()
+                .to_property_schema(&TableName::new("n"), &catalog)
         };
-        assert_eq!(
-            relations("Task", "task").unwrap_err(),
-            NewPropertyError::SameAsReverse(named("Task"))
-        );
-        assert!(relations("É", "é").is_ok());
+        for table in ["n", "missing"] {
+            let expected = Err(TargetTableError::NotChoiceTable(TableName::new(table)));
+            assert_eq!(convert(NewProperty::choice("p", table)), expected);
+            assert_eq!(convert(NewProperty::choices("p", table)), expected);
+        }
+        for table in ["c", "missing"] {
+            let expected = Err(TargetTableError::NotNoteTable(TableName::new(table)));
+            assert_eq!(convert(NewProperty::relation("p", table)), expected);
+            assert_eq!(convert(NewProperty::relations("p", table)), expected);
+        }
     }
 }

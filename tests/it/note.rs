@@ -140,11 +140,11 @@ fn relations_self_links_and_junctions_between_note_tables() {
             &format!("CREATE TABLE project ({NOTE_COLUMNS});"),
             &plain_task_sql(", owner TEXT REFERENCES project(id) ON DELETE SET NULL"),
             "CREATE TABLE task_link (
-                task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
                 related TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE
              );
              CREATE TABLE task_project (
-                task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
                 project TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE
              );
              INSERT INTO project VALUES
@@ -164,7 +164,7 @@ fn relations_self_links_and_junctions_between_note_tables() {
         .iter()
         .map(|p| p.name().as_str())
         .collect();
-    assert_eq!(names, ["owner", "related", "task", "project"]);
+    assert_eq!(names, ["owner", "related", "project"]);
     let [a, b, c] = &tasks[..] else {
         panic!("three tasks")
     };
@@ -176,16 +176,13 @@ fn relations_self_links_and_junctions_between_note_tables() {
     assert_eq!(value_of(a, "related"), relations(&["b", "c"]));
     assert_eq!(value_of(b, "related"), relations(&["c"]));
     assert_eq!(value_of(c, "related"), relations(&[]));
-    assert_eq!(value_of(a, "task"), relations(&[]));
-    assert_eq!(value_of(b, "task"), relations(&["a"]));
-    assert_eq!(value_of(c, "task"), relations(&["a", "b"]));
     assert_eq!(value_of(a, "project"), relations(&["p1", "p2"]));
     assert_eq!(value_of(b, "project"), relations(&[]));
     assert_eq!(value_of(c, "project"), relations(&["p1"]));
 
     let projects = db.notes("project").unwrap();
-    assert_eq!(value_of(&projects[0], "task"), relations(&["a", "c"]));
-    assert_eq!(value_of(&projects[1], "task"), relations(&["a"]));
+    assert!(projects[0].properties().is_empty());
+    assert!(projects[1].properties().is_empty());
 }
 
 #[test]
@@ -338,11 +335,11 @@ fn non_text_multi_values_are_left_out_of_the_list() {
             "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
             &plain_task_sql(""),
             "CREATE TABLE task_tag (
-                task REFERENCES task(id) ON DELETE CASCADE,
+                owner REFERENCES task(id) ON DELETE CASCADE,
                 tag REFERENCES tag(id) ON DELETE CASCADE
              );
              CREATE TABLE task_link (
-                task REFERENCES task(id) ON DELETE CASCADE,
+                owner REFERENCES task(id) ON DELETE CASCADE,
                 related REFERENCES task(id) ON DELETE CASCADE
              );
              INSERT INTO task VALUES
@@ -465,7 +462,7 @@ fn identifiers_that_need_quoting_are_read() {
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, \"due date_at\" TEXT
              );
              CREATE TABLE \"my link\" (
-                \"the note\" TEXT NOT NULL REFERENCES \"my note\"(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL REFERENCES \"my note\"(id) ON DELETE CASCADE,
                 \"the tag\" TEXT NOT NULL REFERENCES \"tag table\"(id) ON DELETE CASCADE
              );
              INSERT INTO \"tag table\" VALUES ('x', 'X');
@@ -487,7 +484,7 @@ fn junction_rows_match_the_note_id_with_its_collation() {
              CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE, title TEXT,
                 body TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
              CREATE TABLE task_tag (
-                task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
                 tag TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE
              );
              INSERT INTO tag VALUES ('a', 'A'), ('b', 'B');
@@ -512,11 +509,11 @@ fn multi_value_order_does_not_depend_on_another_propertys_collation() {
              CREATE TABLE tag_nocase (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
             &plain_task_sql(""),
             "CREATE TABLE task_nocase (
-                task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
                 tag_nocase TEXT NOT NULL COLLATE NOCASE REFERENCES tag_nocase(id) ON DELETE CASCADE
              );
              CREATE TABLE task_tag (
-                task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
                 tag TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE
              );
              INSERT INTO task VALUES
@@ -537,7 +534,7 @@ fn junction_rows_with_an_integer_owner_are_left_out() {
             "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
             &plain_task_sql(""),
             "CREATE TABLE task_tag (
-                task INTEGER NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                owner INTEGER NOT NULL REFERENCES task(id) ON DELETE CASCADE,
                 tag TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE
              );
              INSERT INTO task VALUES (1, NULL, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
@@ -580,7 +577,7 @@ fn column_and_junction_that_differ_only_in_case_cancel_each_other() {
             "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
             &plain_task_sql(", Tag TEXT"),
             "CREATE TABLE task_tag (
-                task TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
                 tag TEXT NOT NULL REFERENCES tag(id) ON DELETE CASCADE
              );
              INSERT INTO task VALUES

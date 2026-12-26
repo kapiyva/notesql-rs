@@ -7,7 +7,7 @@ use std::time::Duration;
 use notesql::note::{NewNote, NotePatch, PropertyValue};
 use notesql::scalar::{FormattedText, Timestamp};
 use notesql::schema::{
-    Cardinality, NewProperty, NewRelations, NoteSchema, PropertyKind, PropertyName, TableName,
+    Cardinality, NewProperty, NoteSchema, PropertyKind, PropertyName, TableName,
 };
 use notesql::{
     AddPropertyError, CreateChoiceTableError, CreateNoteTableError, Database, SqliteError,
@@ -53,9 +53,7 @@ fn exec(path: &Path, sql: &str) -> rusqlite::Result<()> {
 fn describe(kind: &PropertyKind) -> String {
     let cardinality = |cardinality: &Cardinality| match cardinality {
         Cardinality::Single => "Single".to_owned(),
-        Cardinality::Multiple(owner) => {
-            format!("Multiple({}.{})", owner.junction_table(), owner.name())
-        }
+        Cardinality::Multiple { junction_table } => format!("Multiple({junction_table})"),
         _ => unreachable!(),
     };
     match kind {
@@ -86,13 +84,8 @@ fn text(name: &str) -> NewProperty {
     NewProperty::text(name).unwrap()
 }
 
-fn relations_of(property: &str, target_table: &str, reverse_property: &str) -> NewProperty {
-    NewProperty::relations(NewRelations {
-        property,
-        target_table,
-        reverse_property,
-    })
-    .unwrap()
+fn relations_of(property: &str, target_table: &str) -> NewProperty {
+    NewProperty::relations(property, target_table).unwrap()
 }
 
 fn schema_of(db: &Database, table: &str) -> NoteSchema {
@@ -152,12 +145,12 @@ fn every_kind_of_property_can_be_added_to_an_empty_file_and_written() {
             "parent: relation task Single",
         ),
         (
-            relations_of("project", "project", "task"),
-            "project: relation project Multiple(task_project.task)",
+            relations_of("project", "project"),
+            "project: relation project Multiple(task_project)",
         ),
         (
             NewProperty::choices("tag", "tag").unwrap(),
-            "tag: choice tag Multiple(task_tag.task)",
+            "tag: choice tag Multiple(task_tag)",
         ),
     ];
     let mut expected = Vec::new();
@@ -166,10 +159,7 @@ fn every_kind_of_property_can_be_added_to_an_empty_file_and_written() {
         let schema = db.add_property("task", property).unwrap();
         assert_eq!(properties(&schema), expected);
     }
-    assert_eq!(
-        properties(&schema_of(&db, "project")),
-        ["task: relation task Multiple(task_project.project)"]
-    );
+    assert_eq!(properties(&schema_of(&db, "project")), Vec::<String>::new());
 
     let open = db.create_choice("status", "Open").unwrap();
     let work = db.create_choice("tag", "work").unwrap();
@@ -204,7 +194,7 @@ fn every_kind_of_property_can_be_added_to_an_empty_file_and_written() {
         relations(&[project.id().as_str()])
     );
     let project = db.note("project", project.id()).unwrap().unwrap();
-    assert_eq!(value_of(&project, "task"), relations(&[task.id().as_str()]));
+    assert!(project.properties().is_empty());
 }
 
 #[test]
@@ -295,7 +285,7 @@ fn junction_tables_cascade_on_both_sides_and_have_a_composite_primary_key() {
     db.create_note_table("project").unwrap();
     db.add_property("task", NewProperty::choices("tag", "tag").unwrap())
         .unwrap();
-    db.add_property("task", relations_of("project", "project", "task"))
+    db.add_property("task", relations_of("project", "project"))
         .unwrap();
     let tag = db.create_choice("tag", "t").unwrap();
     insert_note(&path, "task", "t1");
@@ -326,7 +316,7 @@ fn junction_tables_cascade_on_both_sides_and_have_a_composite_primary_key() {
         &path,
         "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_table_info('task_project') ORDER BY cid)",
     );
-    assert_eq!(columns, "task,project");
+    assert_eq!(columns, "owner,project");
 
     db.delete_note("project", &notesql::note::NoteId::new("p1"))
         .unwrap();
@@ -371,7 +361,7 @@ fn adding_properties_keeps_existing_notes_and_leaves_the_new_property_empty() {
         NewProperty::choices("label", "todo_tag").unwrap(),
     )
     .unwrap();
-    db.add_property("todo_task", relations_of("next", "todo_task", "previous"))
+    db.add_property("todo_task", relations_of("next", "todo_task"))
         .unwrap();
 
     assert_eq!(dump(&path), before);
@@ -391,28 +381,21 @@ fn adding_properties_keeps_existing_notes_and_leaves_the_new_property_empty() {
         PropertyValue::Relations(Vec::new())
     );
     assert_eq!(
-        value_of(&note, "previous"),
-        PropertyValue::Relations(Vec::new())
-    );
-    assert_eq!(
         value_of(&note, "status"),
         PropertyValue::Choice(Some(notesql::choice::ChoiceId::new("open")))
     );
 }
 
 #[test]
-fn relations_between_the_same_table_give_both_properties_to_every_note() {
+fn relations_between_the_same_table_give_one_property_to_every_note() {
     let (db, path) = empty("self_relations");
     db.create_note_table("todo_task").unwrap();
     let schema = db
-        .add_property("todo_task", relations_of("blocked", "todo_task", "blocker"))
+        .add_property("todo_task", relations_of("blocker", "todo_task"))
         .unwrap();
     assert_eq!(
         properties(&schema),
-        [
-            "blocked: relation todo_task Multiple(todo_task_blocked.blocker)",
-            "blocker: relation todo_task Multiple(todo_task_blocked.blocked)"
-        ]
+        ["blocker: relation todo_task Multiple(todo_task_blocker)"]
     );
     insert_note(&path, "todo_task", "a");
     insert_note(&path, "todo_task", "b");
@@ -420,36 +403,173 @@ fn relations_between_the_same_table_give_both_properties_to_every_note() {
         .note("todo_task", &notesql::note::NoteId::new("a"))
         .unwrap()
         .unwrap();
-    let patch = NotePatch::new(&schema).set("blocked", vec!["b"]).unwrap();
+    let patch = NotePatch::new(&schema).set("blocker", vec!["b"]).unwrap();
     db.update_note(a.id(), &patch).unwrap();
     let b = db
         .note("todo_task", &notesql::note::NoteId::new("b"))
         .unwrap()
         .unwrap();
-    assert_eq!(value_of(&b, "blocker"), relations(&["a"]));
-    assert_eq!(value_of(&b, "blocked"), relations(&[]));
+    assert_eq!(value_of(&b, "blocker"), relations(&[]));
     let a = db.note("todo_task", a.id()).unwrap().unwrap();
-    assert_eq!(value_of(&a, "blocked"), relations(&["b"]));
+    assert_eq!(value_of(&a, "blocker"), relations(&["b"]));
     let columns: String = query(
         &path,
-        "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_table_info('todo_task_blocked') ORDER BY cid)",
+        "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_table_info('todo_task_blocker') ORDER BY cid)",
     );
-    assert_eq!(columns, "blocker,blocked");
+    assert_eq!(columns, "owner,blocker");
 }
 
 #[test]
-fn relations_give_the_target_table_its_reverse_property() {
-    let (db, _) = empty("reverse");
+fn relations_do_not_give_the_target_table_a_property() {
+    let (db, _) = empty("no_target_property");
     db.create_note_table("todo_task").unwrap();
     db.create_note_table("todo_project").unwrap();
     let schema = db
-        .add_property("todo_task", relations_of("project", "todo_project", "task"))
+        .add_property("todo_task", relations_of("project", "todo_project"))
         .unwrap();
     assert_eq!(schema.table(), &table_name("todo_task"));
     assert_eq!(
         properties(&schema_of(&db, "todo_project")),
-        ["task: relation todo_task Multiple(todo_task_project.project)"]
+        Vec::<String>::new()
     );
+}
+
+#[test]
+fn relations_in_both_directions_between_two_tables_do_not_affect_each_other() {
+    let (db, path) = empty("both_directions");
+    db.create_note_table("task").unwrap();
+    db.create_note_table("project").unwrap();
+    db.add_property("task", relations_of("project", "project"))
+        .unwrap();
+    db.add_property("project", relations_of("task", "task"))
+        .unwrap();
+    insert_note(&path, "task", "t1");
+    insert_note(&path, "task", "t2");
+    insert_note(&path, "project", "p1");
+    insert_note(&path, "project", "p2");
+
+    let task_schema = schema_of(&db, "task");
+    let project_schema = schema_of(&db, "project");
+    assert_eq!(
+        properties(&task_schema),
+        ["project: relation project Multiple(task_project)"]
+    );
+    assert_eq!(
+        properties(&project_schema),
+        ["task: relation task Multiple(project_task)"]
+    );
+    let t1 = notesql::note::NoteId::new("t1");
+    let p2 = notesql::note::NoteId::new("p2");
+    db.update_note(
+        &t1,
+        &NotePatch::new(&task_schema)
+            .set("project", vec!["p1"])
+            .unwrap(),
+    )
+    .unwrap();
+    db.update_note(
+        &p2,
+        &NotePatch::new(&project_schema)
+            .set("task", vec!["t2"])
+            .unwrap(),
+    )
+    .unwrap();
+
+    let read = |table: &str, id: &str, property: &str| {
+        let note = db
+            .note(table, &notesql::note::NoteId::new(id))
+            .unwrap()
+            .unwrap();
+        value_of(&note, property)
+    };
+    assert_eq!(read("task", "t1", "project"), relations(&["p1"]));
+    assert_eq!(read("task", "t2", "project"), relations(&[]));
+    assert_eq!(read("project", "p1", "task"), relations(&[]));
+    assert_eq!(read("project", "p2", "task"), relations(&["t2"]));
+    let rows = |sql: &str| -> String { query(&path, sql) };
+    assert_eq!(
+        rows("SELECT group_concat(owner || '>' || project) FROM task_project"),
+        "t1>p1"
+    );
+    assert_eq!(
+        rows("SELECT group_concat(owner || '>' || task) FROM project_task"),
+        "p2>t2"
+    );
+}
+
+#[test]
+fn two_relations_to_the_same_table_can_be_added_under_different_names() {
+    let (db, _) = empty("two_relations");
+    db.create_note_table("task").unwrap();
+    db.create_note_table("project").unwrap();
+    db.add_property("task", relations_of("main", "project"))
+        .unwrap();
+    let schema = db
+        .add_property("task", relations_of("sub", "project"))
+        .unwrap();
+    assert_eq!(
+        properties(&schema),
+        [
+            "main: relation project Multiple(task_main)",
+            "sub: relation project Multiple(task_sub)"
+        ]
+    );
+    assert_eq!(properties(&schema_of(&db, "project")), Vec::<String>::new());
+}
+
+#[test]
+fn a_text_and_a_single_choice_can_be_named_owner() {
+    let (db, _) = empty("owner_property");
+    db.create_choice_table("tag").unwrap();
+    let tag = db.create_choice("tag", "t").unwrap();
+    db.create_note_table("task").unwrap();
+    db.create_note_table("memo").unwrap();
+    let task = db.add_property("task", text("owner")).unwrap();
+    let memo = db
+        .add_property("memo", NewProperty::choice("owner", "tag").unwrap())
+        .unwrap();
+    let stored_owner = |schema: &NoteSchema, value: &str| {
+        let new = NewNote::new(schema, None, "b").set("owner", value).unwrap();
+        let created = db.create_note(&new).unwrap();
+        let stored = db.note(schema.table().as_str(), created.id()).unwrap();
+        value_of(&stored.unwrap(), "owner")
+    };
+    assert_eq!(
+        stored_owner(&task, "me"),
+        PropertyValue::Scalar(Some(notesql::note::Scalar::Text("me".into())))
+    );
+    assert_eq!(
+        stored_owner(&memo, tag.id().as_str()),
+        PropertyValue::Choice(Some(tag.id().clone()))
+    );
+}
+
+#[test]
+fn a_single_relation_named_owner_coexists_with_a_multiple_relation() {
+    let (db, path) = empty("owner_relation");
+    db.create_note_table("task").unwrap();
+    db.create_note_table("project").unwrap();
+    db.add_property("task", NewProperty::relation("owner", "project").unwrap())
+        .unwrap();
+    let schema = db
+        .add_property("task", relations_of("project", "project"))
+        .unwrap();
+    insert_note(&path, "project", "p1");
+    let created = db
+        .create_note(
+            &NewNote::new(&schema, None, "b")
+                .set("owner", "p1")
+                .unwrap()
+                .set("project", vec!["p1"])
+                .unwrap(),
+        )
+        .unwrap();
+    let stored = db.note("task", created.id()).unwrap().unwrap();
+    assert_eq!(
+        value_of(&stored, "owner"),
+        PropertyValue::Relation(Some(notesql::note::NoteId::new("p1")))
+    );
+    assert_eq!(value_of(&stored, "project"), relations(&["p1"]));
 }
 
 #[test]
@@ -513,7 +633,7 @@ fn todo_like(name: &str) -> (Database, PathBuf) {
              CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL, memo TEXT,
                 parent TEXT REFERENCES task(id) ON DELETE SET NULL);
-             CREATE TABLE task_label (task TEXT NOT NULL REFERENCES task(id),
+             CREATE TABLE task_label (owner TEXT NOT NULL REFERENCES task(id),
                 label TEXT NOT NULL REFERENCES tag(id));
              CREATE TABLE plain (x);",
         ],
@@ -558,7 +678,7 @@ fn add_property_errors_leave_the_file_unchanged() {
         ),
         (
             "task",
-            relations_of("x", "missing", "y"),
+            relations_of("x", "missing"),
             AddPropertyError::NotTargetNoteTable(table_name("missing")),
         ),
         (
@@ -587,23 +707,7 @@ fn add_property_errors_leave_the_file_unchanged() {
         ),
         (
             "task",
-            relations_of("memo", "project", "q"),
-            AddPropertyError::PropertyExists {
-                table: table_name("task"),
-                property: property_name("memo"),
-            },
-        ),
-        (
-            "task",
-            relations_of("p", "project", "TASK"),
-            AddPropertyError::PropertyExists {
-                table: table_name("project"),
-                property: property_name("TASK"),
-            },
-        ),
-        (
-            "task",
-            relations_of("p", "task", "memo"),
+            relations_of("memo", "project"),
             AddPropertyError::PropertyExists {
                 table: table_name("task"),
                 property: property_name("memo"),
@@ -640,7 +744,7 @@ fn junction_table_name_collisions_ignore_ascii_case() {
         )))
     );
     assert_eq!(
-        db.add_property("task", relations_of("kind", "project", "t")),
+        db.add_property("task", relations_of("kind", "project")),
         Err(AddPropertyError::JunctionTableExists(table_name(
             "task_kind"
         )))
@@ -656,8 +760,8 @@ fn a_property_that_cannot_be_read_back_is_not_stored_and_rolls_back_the_write() 
             "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
              CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-             CREATE TABLE task_a (task TEXT NOT NULL REFERENCES task(id), x TEXT NOT NULL REFERENCES tag(id));
-             CREATE TABLE task_b (task TEXT NOT NULL REFERENCES task(id), x TEXT NOT NULL REFERENCES tag(id));",
+             CREATE TABLE task_a (owner TEXT NOT NULL REFERENCES task(id), x TEXT NOT NULL REFERENCES tag(id));
+             CREATE TABLE task_b (owner TEXT NOT NULL REFERENCES task(id), x TEXT NOT NULL REFERENCES tag(id));",
         ],
     );
     assert!(schema_of(&db, "task").properties().is_empty());
@@ -667,7 +771,7 @@ fn a_property_that_cannot_be_read_back_is_not_stored_and_rolls_back_the_write() 
         Err(AddPropertyError::NotStored)
     );
     assert_eq!(
-        db.add_property("task", relations_of("x", "task", "y")),
+        db.add_property("task", relations_of("x", "task")),
         Err(AddPropertyError::NotStored)
     );
     assert_eq!(master(&path), before);
@@ -681,6 +785,8 @@ fn sqlite_rejections_are_returned_as_sqlite_errors_without_changing_the_file() {
             "CREATE TABLE tag (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);
              CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+             CREATE TABLE sqlite (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
              CREATE TABLE strict_task (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT NOT NULL,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL) STRICT;",
         ],
@@ -693,7 +799,7 @@ fn sqlite_rejections_are_returned_as_sqlite_errors_without_changing_the_file() {
         }
     };
     sqlite(db.add_property("strict_task", NewProperty::number("n").unwrap()));
-    sqlite(db.add_property("task", NewProperty::choices("TASK", "tag").unwrap()));
+    sqlite(db.add_property("sqlite", NewProperty::choices("x", "tag").unwrap()));
     assert_eq!(master(&path), before);
 }
 
@@ -715,7 +821,7 @@ fn quotes_spaces_and_japanese_in_names_are_kept() {
         [
             "メモ \"x\": Text".to_owned(),
             format!("状態 'a': choice {tag} Single"),
-            format!("タグ one: choice {tag} Multiple({note}_タグ one.{note})"),
+            format!("タグ one: choice {tag} Multiple({note}_タグ one)"),
         ]
     );
     let choice = db.create_choice(tag, "ラベル").unwrap();
@@ -824,7 +930,7 @@ fn notes_made_for_the_old_schema_can_still_be_written_after_a_property_is_added(
 
 #[test]
 fn target_tables_may_be_spelled_with_different_ascii_case() {
-    let (db, _) = empty("target_case");
+    let (db, path) = empty("target_case");
     db.create_choice_table("Status").unwrap();
     db.create_note_table("Task").unwrap();
     db.create_note_table("Project").unwrap();
@@ -835,8 +941,15 @@ fn target_tables_may_be_spelled_with_different_ascii_case() {
     db.add_property("task", NewProperty::relation("parent", "TASK").unwrap())
         .unwrap();
     let schema = db
-        .add_property("task", relations_of("project", "PROJECT", "task"))
+        .add_property("task", relations_of("project", "PROJECT"))
         .unwrap();
     assert_eq!(schema.properties().len(), 4);
-    assert_eq!(schema_of(&db, "project").properties().len(), 1);
+    assert_eq!(schema_of(&db, "project").properties().len(), 0);
+    let definitions: String = query(&path, "SELECT group_concat(sql) FROM sqlite_master");
+    for stored in ["Status", "Task", "Project"] {
+        assert!(definitions.contains(&format!("REFERENCES \"{stored}\"")));
+    }
+    for given in ["STATUS", "status", "TASK", "task", "PROJECT"] {
+        assert!(!definitions.contains(&format!("REFERENCES \"{given}\"")));
+    }
 }

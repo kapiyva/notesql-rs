@@ -256,13 +256,17 @@ pub(in crate::schema) mod test_support {
         table(name, columns, foreign_keys)
     }
 
-    pub(in crate::schema) fn junction(name: &str, a: (&str, &str), b: (&str, &str)) -> RawTable {
+    pub(in crate::schema) fn junction(
+        name: &str,
+        owner_table: &str,
+        property: (&str, &str),
+    ) -> RawTable {
         other_table(
             name,
-            &[a.0, b.0],
+            &["owner", property.0],
             vec![
-                foreign_key(0, a.0, a.1, None),
-                foreign_key(1, b.0, b.1, None),
+                foreign_key(0, "owner", owner_table, None),
+                foreign_key(1, property.0, property.1, None),
             ],
         )
     }
@@ -273,12 +277,8 @@ pub(in crate::schema) mod test_support {
             .map(|p| {
                 let describe = |cardinality: &Cardinality| match cardinality {
                     Cardinality::Single => "Single".to_owned(),
-                    Cardinality::Multiple(owner_column) => {
-                        format!(
-                            "Multiple({}.{})",
-                            owner_column.junction_table(),
-                            owner_column.name()
-                        )
+                    Cardinality::Multiple { junction_table } => {
+                        format!("Multiple({junction_table})")
                     }
                 };
                 let kind = match p.kind() {

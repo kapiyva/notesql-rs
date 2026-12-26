@@ -1,7 +1,7 @@
 mod property_schema;
 mod scalar_type;
 
-pub use property_schema::{Cardinality, OwnerColumn, PropertyKind, PropertySchema};
+pub use property_schema::{Cardinality, PropertyKind, PropertySchema};
 pub use scalar_type::ScalarType;
 
 use super::classified_tables::{JunctionTable, NoteTable};
@@ -16,7 +16,10 @@ pub struct NoteSchema {
 impl NoteSchema {
     pub(super) fn new(note: NoteTable, junctions: &[JunctionTable]) -> Self {
         let properties = {
-            let from_junctions = junctions.iter().flat_map(|j| j.properties_of(&note.name));
+            let from_junctions = junctions
+                .iter()
+                .filter(|j| j.is_owned_by(&note.name))
+                .map(JunctionTable::to_property_schema);
             let all = note.properties.into_iter().chain(from_junctions);
             // 同じ名前のプロパティが複数あるときは、どれを指すか決まらないため、そのすべてを除く
             without_ambiguous_names(all.collect())
@@ -87,33 +90,16 @@ mod tests {
             note("task", &["own"], Vec::new()),
             choice("a"),
             choice("b"),
-            junction("task_a", ("task", "task"), ("first", "a")),
-            junction("task_b", ("task", "task"), ("second", "b")),
+            junction("task_a", "task", ("first", "a")),
+            junction("task_b", "task", ("second", "b")),
         ]);
         assert_eq!(
             summary(result[0].properties()),
             [
                 "own: Text",
-                "first: choice a Multiple(task_a.task)",
-                "second: choice b Multiple(task_b.task)"
+                "first: choice a Multiple(task_a)",
+                "second: choice b Multiple(task_b)"
             ]
-        );
-    }
-
-    #[test]
-    fn junction_gives_property_to_each_note_side() {
-        let result = build(vec![
-            note("project", &[], Vec::new()),
-            note("task", &[], Vec::new()),
-            junction("task_project", ("task", "task"), ("project", "project")),
-        ]);
-        assert_eq!(
-            summary(result[0].properties()),
-            ["task: relation task Multiple(task_project.project)"]
-        );
-        assert_eq!(
-            summary(result[1].properties()),
-            ["project: relation project Multiple(task_project.task)"]
         );
     }
 
@@ -126,7 +112,7 @@ mod tests {
                 vec![foreign_key(0, "tag", "tag", None)],
             ),
             choice("tag"),
-            junction("task_tag", ("task", "task"), ("tag", "tag")),
+            junction("task_tag", "task", ("tag", "tag")),
         ]);
         assert_eq!(summary(result[0].properties()), ["keep: Text"]);
     }
@@ -136,7 +122,7 @@ mod tests {
         let result = build(vec![
             note("task", &["Tag", "keep"], Vec::new()),
             choice("tag"),
-            junction("task_tag", ("task", "task"), ("tag", "tag")),
+            junction("task_tag", "task", ("tag", "tag")),
         ]);
         assert_eq!(summary(result[0].properties()), ["keep: Text"]);
     }
@@ -146,11 +132,11 @@ mod tests {
         let result = build(vec![
             note("task", &["É"], Vec::new()),
             choice("é"),
-            junction("task_e", ("task", "task"), ("é", "é")),
+            junction("task_e", "task", ("é", "é")),
         ]);
         assert_eq!(
             summary(result[0].properties()),
-            ["É: Text", "é: choice é Multiple(task_e.task)"]
+            ["É: Text", "é: choice é Multiple(task_e)"]
         );
     }
 
@@ -159,7 +145,7 @@ mod tests {
         let result = build(vec![
             note("task", &["tag", "keep"], Vec::new()),
             choice("tag"),
-            junction("task_tag", ("task", "task"), ("tag", "tag")),
+            junction("task_tag", "task", ("tag", "tag")),
         ]);
         assert_eq!(summary(result[0].properties()), ["keep: Text"]);
     }
@@ -167,19 +153,12 @@ mod tests {
     #[test]
     fn same_name_from_two_junctions_is_dropped() {
         let result = build(vec![
-            note("project", &["keep"], Vec::new()),
-            note("task", &[], Vec::new()),
-            junction("task_main", ("task", "task"), ("main", "project")),
-            junction("task_sub", ("task", "task"), ("sub", "project")),
+            note("task", &["keep"], Vec::new()),
+            note("project", &[], Vec::new()),
+            junction("task_a", "task", ("main", "project")),
+            junction("task_b", "task", ("main", "project")),
         ]);
         assert_eq!(summary(result[0].properties()), ["keep: Text"]);
-        assert_eq!(
-            summary(result[1].properties()),
-            [
-                "main: relation project Multiple(task_main.task)",
-                "sub: relation project Multiple(task_sub.task)"
-            ]
-        );
     }
 
     fn schema_of(sql: &str) -> NoteSchema {
@@ -196,7 +175,7 @@ mod tests {
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
             due_at TEXT, memo TEXT, score REAL,
             state TEXT REFERENCES status(id));
-        CREATE TABLE task_tag (task TEXT NOT NULL REFERENCES task(id),
+        CREATE TABLE task_tag (owner TEXT NOT NULL REFERENCES task(id),
             tag TEXT NOT NULL REFERENCES tag(id));";
 
     fn differing(names: &[&str], altered: &str) -> Vec<String> {
@@ -222,7 +201,7 @@ mod tests {
         assert_eq!(differing(&["memo"], &without_memo), ["memo"]);
         let kind_changed = SCHEMA.replace("state TEXT REFERENCES status(id)", "state TEXT");
         assert_eq!(differing(&["state"], &kind_changed), ["state"]);
-        let junction_changed = SCHEMA.replace("task_tag (task TEXT", "task_tag (owner TEXT");
+        let junction_changed = SCHEMA.replace("TABLE task_tag", "TABLE task_tags");
         assert_eq!(differing(&["tag"], &junction_changed), ["tag"]);
     }
 

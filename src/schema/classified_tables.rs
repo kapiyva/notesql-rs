@@ -285,7 +285,7 @@ mod tests {
         let classified = ClassifiedTables::new(RawTables(vec![
             note("task", &[], Vec::new()),
             choice("tag"),
-            junction("task_tag", ("task", "task"), ("tag", "tag")),
+            junction("task_tag", "task", ("tag", "tag")),
         ]));
         assert_eq!(classified.junctions.len(), 1);
         assert_eq!(note_names(&classified), ["task"]);

@@ -52,7 +52,7 @@ impl PropertyValue {
                 ..
             } => Self::Choice(reference_id(column()).map(ChoiceId::new)),
             PropertyKind::Choice {
-                cardinality: Cardinality::Multiple(_),
+                cardinality: Cardinality::Multiple { .. },
                 ..
             } => Self::Choices(junction_ids().into_iter().map(ChoiceId::new).collect()),
             PropertyKind::Relation {
@@ -60,7 +60,7 @@ impl PropertyValue {
                 ..
             } => Self::Relation(reference_id(column()).map(NoteId::new)),
             PropertyKind::Relation {
-                cardinality: Cardinality::Multiple(_),
+                cardinality: Cardinality::Multiple { .. },
                 ..
             } => Self::Relations(junction_ids().into_iter().map(NoteId::new).collect()),
         }
@@ -73,7 +73,7 @@ impl PropertyValue {
         let (kind, name) = (property_schema.kind(), property_schema.name());
         let mismatched = || SetPropertyError::MismatchedValue(name.clone());
         let value = match input {
-            PropertyInput::Text(_) if kind.owner_column().is_some() => return Err(mismatched()),
+            PropertyInput::Text(_) if kind.is_multiple() => return Err(mismatched()),
             PropertyInput::Text(text) => Self::from_text(kind, text)
                 .ok_or_else(|| SetPropertyError::InvalidText(name.clone()))?,
             PropertyInput::Texts(ids) => Self::from_ids(kind, ids).ok_or_else(mismatched)?,
@@ -140,11 +140,11 @@ impl PropertyValue {
     fn from_ids(kind: &PropertyKind, ids: Vec<String>) -> Option<Self> {
         match kind {
             PropertyKind::Choice {
-                cardinality: Cardinality::Multiple(_),
+                cardinality: Cardinality::Multiple { .. },
                 ..
             } => Some(Self::Choices(ids.into_iter().map(ChoiceId::new).collect())),
             PropertyKind::Relation {
-                cardinality: Cardinality::Multiple(_),
+                cardinality: Cardinality::Multiple { .. },
                 ..
             } => Some(Self::Relations(ids.into_iter().map(NoteId::new).collect())),
             _ => None,
@@ -172,14 +172,14 @@ impl PropertyValue {
             )
             | (
                 PropertyKind::Choice {
-                    cardinality: Cardinality::Multiple(_),
+                    cardinality: Cardinality::Multiple { .. },
                     ..
                 },
                 Self::Choices(_),
             )
             | (
                 PropertyKind::Relation {
-                    cardinality: Cardinality::Multiple(_),
+                    cardinality: Cardinality::Multiple { .. },
                     ..
                 },
                 Self::Relations(_),
@@ -332,7 +332,7 @@ pub enum ClearPropertyError {
 mod tests {
     use super::super::test_support::{name, schema};
     use super::*;
-    use crate::schema::{ColumnName, OwnerColumn, TableName};
+    use crate::schema::TableName;
 
     fn text(value: &str) -> SqlValue {
         SqlValue::Text(value.to_owned())
@@ -367,10 +367,9 @@ mod tests {
     }
 
     fn multiple() -> Cardinality {
-        Cardinality::Multiple(OwnerColumn::new(
-            TableName::new("task_tag"),
-            ColumnName::new("task"),
-        ))
+        Cardinality::Multiple {
+            junction_table: TableName::new("task_tag"),
+        }
     }
 
     fn single(kind: &PropertyKind, stored: SqlValue) -> PropertyValue {
