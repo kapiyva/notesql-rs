@@ -1,12 +1,14 @@
 mod choice;
 mod connection;
 mod note;
+mod sql;
 mod table;
 
 pub use self::choice::{CreateChoiceError, DeleteChoiceError, GetChoicesError, RenameChoiceError};
 pub use self::note::{
     CreateNoteError, DeleteNoteError, GetNoteError, GetNotesError, UpdateNoteError,
 };
+pub use self::sql::ExecuteSqlError;
 pub use self::table::{AddPropertyError, CreateChoiceTableError, CreateNoteTableError};
 
 use rusqlite::Connection;

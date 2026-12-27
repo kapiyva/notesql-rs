@@ -17,7 +17,7 @@ pub(super) fn open(path: &Path, mode: OpenMode) -> Result<Connection, InternalSq
     };
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | create;
     let conn = Connection::open_with_flags(never_as_uri(path), flags)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON")?;
+    enable_foreign_keys(&conn)?;
     Ok(conn)
 }
 
@@ -28,6 +28,14 @@ fn never_as_uri(path: &Path) -> Cow<'_, Path> {
     } else {
         Cow::Borrowed(path)
     }
+}
+
+pub(super) fn enable_foreign_keys(conn: &Connection) -> Result<(), InternalSqliteError> {
+    exec(conn, "PRAGMA foreign_keys = ON")
+}
+
+pub(super) fn rollback(conn: &Connection) -> Result<(), InternalSqliteError> {
+    exec(conn, "ROLLBACK")
 }
 
 pub(super) fn schema_version(conn: &Connection) -> Result<i64, InternalSqliteError> {
